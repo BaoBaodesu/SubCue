@@ -3,13 +3,13 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-pkgconfig-get-modules-x64-windows-2024-04-03-8834be37-bcaf-4a5c-acf9-e10ed3c3b2ac",
-  "name": "vcpkg-pkgconfig-get-modules:x64-windows@2024-04-03 5fb786a131e33334d565842b97d1aac4e708a1579a69fc261db66e48337e3301",
+  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-pkgconfig-get-modules-x64-windows-2024-04-03-2e33400a-222f-44da-806d-b1a044f69d44",
+  "name": "vcpkg-pkgconfig-get-modules:x64-windows@2024-04-03 3e16a6184c663867ee056bb3845dd586b1fb844515a03b78829c6c769488b683",
   "creationInfo": {
     "creators": [
       "Tool: vcpkg-2026-07-27-98d7cb0cf1f4686a3e43aa5672b6230c1d56bce8"
     ],
-    "created": "2026-09-04T13:16:57Z"
+    "created": "2026-11-07T16:58:47Z"
   },
   "relationships": [
     {
@@ -68,7 +68,7 @@
       "name": "vcpkg-pkgconfig-get-modules",
       "SPDXID": "SPDXRef-port",
       "versionInfo": "2024-04-03",
-      "downloadLocation": "git+https://github.com/Microsoft/vcpkg#ports/vcpkg-pkgconfig-get-modules",
+      "downloadLocation": "git+https://github.com/microsoft/vcpkg@6845369c8cb7d3c318e8e3ae92fd2b7570a756ca",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
@@ -77,14 +77,19 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:vcpkg/vcpkg-pkgconfig-get-modules@2024-04-03?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2FMicrosoft%2Fvcpkg%23ports%2Fvcpkg-pkgconfig-get-modules"
+          "referenceLocator": "pkg:vcpkg/vcpkg-pkgconfig-get-modules@2024-04-03?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2Fmicrosoft%2Fvcpkg%406845369c8cb7d3c318e8e3ae92fd2b7570a756ca"
+        },
+        {
+          "referenceCategory": "PERSISTENT-ID",
+          "referenceType": "gitoid",
+          "referenceLocator": "gitoid:tree:sha1:6845369c8cb7d3c318e8e3ae92fd2b7570a756ca"
         }
       ]
     },
     {
       "name": "vcpkg-pkgconfig-get-modules:x64-windows",
       "SPDXID": "SPDXRef-binary",
-      "versionInfo": "5fb786a131e33334d565842b97d1aac4e708a1579a69fc261db66e48337e3301",
+      "versionInfo": "3e16a6184c663867ee056bb3845dd586b1fb844515a03b78829c6c769488b683",
       "downloadLocation": "NONE",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",

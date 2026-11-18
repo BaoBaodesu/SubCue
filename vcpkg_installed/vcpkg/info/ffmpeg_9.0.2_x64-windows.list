@@ -2,6 +2,8 @@ x64-windows/
 x64-windows/bin/
 x64-windows/bin/avcodec-63.dll
 x64-windows/bin/avcodec-63.pdb
+x64-windows/bin/avdevice-63.dll
+x64-windows/bin/avdevice-63.pdb
 x64-windows/bin/avfilter-12.dll
 x64-windows/bin/avfilter-12.pdb
 x64-windows/bin/avformat-63.dll
@@ -16,6 +18,8 @@ x64-windows/debug/
 x64-windows/debug/bin/
 x64-windows/debug/bin/avcodec-63.dll
 x64-windows/debug/bin/avcodec-63.pdb
+x64-windows/debug/bin/avdevice-63.dll
+x64-windows/debug/bin/avdevice-63.pdb
 x64-windows/debug/bin/avfilter-12.dll
 x64-windows/debug/bin/avfilter-12.pdb
 x64-windows/debug/bin/avformat-63.dll
@@ -28,11 +32,13 @@ x64-windows/debug/bin/swscale-10.dll
 x64-windows/debug/bin/swscale-10.pdb
 x64-windows/debug/lib/
 x64-windows/debug/lib/avcodec.lib
+x64-windows/debug/lib/avdevice.lib
 x64-windows/debug/lib/avfilter.lib
 x64-windows/debug/lib/avformat.lib
 x64-windows/debug/lib/avutil.lib
 x64-windows/debug/lib/pkgconfig/
 x64-windows/debug/lib/pkgconfig/libavcodec.pc
+x64-windows/debug/lib/pkgconfig/libavdevice.pc
 x64-windows/debug/lib/pkgconfig/libavfilter.pc
 x64-windows/debug/lib/pkgconfig/libavformat.pc
 x64-windows/debug/lib/pkgconfig/libavutil.pc
@@ -67,6 +73,10 @@ x64-windows/include/libavcodec/version.h
 x64-windows/include/libavcodec/version_major.h
 x64-windows/include/libavcodec/videotoolbox.h
 x64-windows/include/libavcodec/vorbis_parser.h
+x64-windows/include/libavdevice/
+x64-windows/include/libavdevice/avdevice.h
+x64-windows/include/libavdevice/version.h
+x64-windows/include/libavdevice/version_major.h
 x64-windows/include/libavfilter/
 x64-windows/include/libavfilter/avfilter.h
 x64-windows/include/libavfilter/buffersink.h
@@ -191,11 +201,13 @@ x64-windows/include/libswscale/version.h
 x64-windows/include/libswscale/version_major.h
 x64-windows/lib/
 x64-windows/lib/avcodec.lib
+x64-windows/lib/avdevice.lib
 x64-windows/lib/avfilter.lib
 x64-windows/lib/avformat.lib
 x64-windows/lib/avutil.lib
 x64-windows/lib/pkgconfig/
 x64-windows/lib/pkgconfig/libavcodec.pc
+x64-windows/lib/pkgconfig/libavdevice.pc
 x64-windows/lib/pkgconfig/libavfilter.pc
 x64-windows/lib/pkgconfig/libavformat.pc
 x64-windows/lib/pkgconfig/libavutil.pc

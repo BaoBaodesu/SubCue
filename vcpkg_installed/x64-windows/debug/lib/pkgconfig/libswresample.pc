@@ -5,9 +5,9 @@ includedir=${prefix}/../include
 
 Name: libswresample
 Description: FFmpeg audio resampling library
-Version: 7.1.101
+Version: 7.1.102
 Requires: 
-Requires.private: libavutil >= 61.1.101
+Requires.private: libavutil >= 61.1.102
 Conflicts:
 Libs: "-L${libdir}" -lswresample
 Libs.private: 

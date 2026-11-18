@@ -3,13 +3,13 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-cmake-x64-windows-2025-08-07-df524d2d-3e46-41df-a160-502d64e054dc",
-  "name": "vcpkg-cmake:x64-windows@2025-08-07 801305fe52d9284777cd34dfb7513c55bbeda5a09ae5dc281044ba1446c6a5e6",
+  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-cmake-x64-windows-2025-08-07-60a7a663-3508-47aa-a154-6f425a23b0de",
+  "name": "vcpkg-cmake:x64-windows@2025-08-07 e99744073c1f779d2442c87eed21d6da088c0ec55556855f255bcd100924af0f",
   "creationInfo": {
     "creators": [
       "Tool: vcpkg-2026-07-27-98d7cb0cf1f4686a3e43aa5672b6230c1d56bce8"
     ],
-    "created": "2026-09-04T13:14:42Z"
+    "created": "2026-11-07T16:58:10Z"
   },
   "relationships": [
     {
@@ -88,7 +88,7 @@
       "name": "vcpkg-cmake",
       "SPDXID": "SPDXRef-port",
       "versionInfo": "2025-08-07",
-      "downloadLocation": "git+https://github.com/Microsoft/vcpkg#ports/vcpkg-cmake",
+      "downloadLocation": "git+https://github.com/microsoft/vcpkg@16b9390dfeaca6df7288ba3f827e40e48e5fc942",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
@@ -97,14 +97,19 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:vcpkg/vcpkg-cmake@2025-08-07?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2FMicrosoft%2Fvcpkg%23ports%2Fvcpkg-cmake"
+          "referenceLocator": "pkg:vcpkg/vcpkg-cmake@2025-08-07?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2Fmicrosoft%2Fvcpkg%4016b9390dfeaca6df7288ba3f827e40e48e5fc942"
+        },
+        {
+          "referenceCategory": "PERSISTENT-ID",
+          "referenceType": "gitoid",
+          "referenceLocator": "gitoid:tree:sha1:16b9390dfeaca6df7288ba3f827e40e48e5fc942"
         }
       ]
     },
     {
       "name": "vcpkg-cmake:x64-windows",
       "SPDXID": "SPDXRef-binary",
-      "versionInfo": "801305fe52d9284777cd34dfb7513c55bbeda5a09ae5dc281044ba1446c6a5e6",
+      "versionInfo": "e99744073c1f779d2442c87eed21d6da088c0ec55556855f255bcd100924af0f",
       "downloadLocation": "NONE",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",

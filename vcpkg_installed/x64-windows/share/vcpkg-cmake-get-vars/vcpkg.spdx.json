@@ -3,13 +3,13 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-cmake-get-vars-x64-windows-2025-05-29-a4623f0c-ce59-495c-b995-0ae4949f792a",
-  "name": "vcpkg-cmake-get-vars:x64-windows@2025-05-29 0b69a934736384595bb42d936703d1630ec018fccdff6952483dcbadd42d7078",
+  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-cmake-get-vars-x64-windows-2025-05-29-6a13313b-e914-4853-ba80-17faf97fc7cb",
+  "name": "vcpkg-cmake-get-vars:x64-windows@2025-05-29 6f405ec11607a2532fd52cd332aa36ec2267ebfd87e1148bad3fa96d7371681f",
   "creationInfo": {
     "creators": [
       "Tool: vcpkg-2026-07-27-98d7cb0cf1f4686a3e43aa5672b6230c1d56bce8"
     ],
-    "created": "2026-09-04T13:15:51Z"
+    "created": "2026-11-07T16:58:10Z"
   },
   "relationships": [
     {
@@ -88,7 +88,7 @@
       "name": "vcpkg-cmake-get-vars",
       "SPDXID": "SPDXRef-port",
       "versionInfo": "2025-05-29",
-      "downloadLocation": "git+https://github.com/Microsoft/vcpkg#ports/vcpkg-cmake-get-vars",
+      "downloadLocation": "git+https://github.com/microsoft/vcpkg@d6510f888dd526c7828f6b973349e7f30be51254",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
@@ -97,14 +97,19 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:vcpkg/vcpkg-cmake-get-vars@2025-05-29?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2FMicrosoft%2Fvcpkg%23ports%2Fvcpkg-cmake-get-vars"
+          "referenceLocator": "pkg:vcpkg/vcpkg-cmake-get-vars@2025-05-29?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2Fmicrosoft%2Fvcpkg%40d6510f888dd526c7828f6b973349e7f30be51254"
+        },
+        {
+          "referenceCategory": "PERSISTENT-ID",
+          "referenceType": "gitoid",
+          "referenceLocator": "gitoid:tree:sha1:d6510f888dd526c7828f6b973349e7f30be51254"
         }
       ]
     },
     {
       "name": "vcpkg-cmake-get-vars:x64-windows",
       "SPDXID": "SPDXRef-binary",
-      "versionInfo": "0b69a934736384595bb42d936703d1630ec018fccdff6952483dcbadd42d7078",
+      "versionInfo": "6f405ec11607a2532fd52cd332aa36ec2267ebfd87e1148bad3fa96d7371681f",
       "downloadLocation": "NONE",
       "licenseConcluded": "MIT",
       "licenseDeclared": "NOASSERTION",

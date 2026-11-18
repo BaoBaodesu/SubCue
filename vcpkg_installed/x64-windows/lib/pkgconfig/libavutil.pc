@@ -5,7 +5,7 @@ includedir=${prefix}/include
 
 Name: libavutil
 Description: FFmpeg utility library
-Version: 61.1.101
+Version: 61.1.102
 Requires: 
 Requires.private: 
 Conflicts:

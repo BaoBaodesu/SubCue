@@ -3,13 +3,13 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-tool-meson-x64-windows-1.9.0#10-7f359f31-d6ee-4138-ae22-2bcc25c1a683",
-  "name": "vcpkg-tool-meson:x64-windows@1.9.0#10 99bede6f1477c0e64bbfad82c05098ad788e9246aac5d3eb21826712f8880261",
+  "documentNamespace": "https://spdx.org/spdxdocs/vcpkg-tool-meson-x64-windows-1.12.1-594e845c-33bc-4393-9bff-516d9cce0590",
+  "name": "vcpkg-tool-meson:x64-windows@1.12.1 a222cfb7cb48e954a6d7d02e0e42c517a2a8bf46f2ebdc59e450c269594d4fb2",
   "creationInfo": {
     "creators": [
       "Tool: vcpkg-2026-07-27-98d7cb0cf1f4686a3e43aa5672b6230c1d56bce8"
     ],
-    "created": "2026-09-04T13:16:05Z"
+    "created": "2026-11-07T16:58:19Z"
   },
   "relationships": [
     {
@@ -147,10 +147,10 @@
     {
       "name": "vcpkg-tool-meson",
       "SPDXID": "SPDXRef-port",
-      "versionInfo": "1.9.0#10",
-      "downloadLocation": "git+https://github.com/Microsoft/vcpkg#ports/vcpkg-tool-meson",
+      "versionInfo": "1.12.1",
+      "downloadLocation": "git+https://github.com/microsoft/vcpkg@f9f5a01332d61d50927d4a801d185a8424e53edf",
       "homepage": "https://github.com/mesonbuild/meson",
-      "licenseConcluded": "Apache-2.0",
+      "licenseConcluded": "Apache-2.0 AND MIT",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
       "description": "Meson build system",
@@ -159,16 +159,21 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:vcpkg/vcpkg-tool-meson@1.9.0?port_version=10&triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2FMicrosoft%2Fvcpkg%23ports%2Fvcpkg-tool-meson"
+          "referenceLocator": "pkg:vcpkg/vcpkg-tool-meson@1.12.1?triplet=x64-windows&vcs_url=git%2Bhttps%3A%2F%2Fgithub.com%2Fmicrosoft%2Fvcpkg%40f9f5a01332d61d50927d4a801d185a8424e53edf"
+        },
+        {
+          "referenceCategory": "PERSISTENT-ID",
+          "referenceType": "gitoid",
+          "referenceLocator": "gitoid:tree:sha1:f9f5a01332d61d50927d4a801d185a8424e53edf"
         }
       ]
     },
     {
       "name": "vcpkg-tool-meson:x64-windows",
       "SPDXID": "SPDXRef-binary",
-      "versionInfo": "99bede6f1477c0e64bbfad82c05098ad788e9246aac5d3eb21826712f8880261",
+      "versionInfo": "a222cfb7cb48e954a6d7d02e0e42c517a2a8bf46f2ebdc59e450c269594d4fb2",
       "downloadLocation": "NONE",
-      "licenseConcluded": "Apache-2.0",
+      "licenseConcluded": "Apache-2.0 AND MIT",
       "licenseDeclared": "NOASSERTION",
       "copyrightText": "NOASSERTION",
       "comment": "This is a binary package built by vcpkg."
@@ -178,15 +183,30 @@
       "checksums": [
         {
           "algorithm": "SHA512",
-          "checksumValue": "ecd69b6734be14c467f7db67dd88c0e57ebfad83ce3ddada131ff3e43ac964523e1083d7c7f3803033a9a76adbc32ad26dd2e3aca69884269000ca64130bde07"
+          "checksumValue": "98f6b79b778f7b0a15415bd750c3a8a097d650511cb4ec8115188e115c47053fe700f578895c097051c9bc3dfb6197c2b13a15de203273e1a3218884f86e90e8"
         }
       ],
       "copyrightText": "NOASSERTION",
-      "downloadLocation": "https://github.com/mesonbuild/meson/archive/1.9.0.tar.gz",
+      "downloadLocation": "https://raw.githubusercontent.com/mesonbuild/meson/70598bb7825f0f804fb31ec2795de5e79e7692a0/COPYING",
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "NOASSERTION",
-      "name": "meson-1.9.0.tar.gz",
-      "packageFileName": "meson-1.9.0.tar.gz"
+      "name": "meson-1.12.1-COPYING",
+      "packageFileName": "meson-1.12.1-COPYING"
+    },
+    {
+      "SPDXID": "SPDXRef-resource-1",
+      "checksums": [
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "0cc8434dbdfb2e32dd98277ca37c221c1e720dfc2922d49c749e0c70ec0a5e23bf4e15378814e2f17b1dc65ec6ec93d23df5ec31b2f7ed995a4ae36f4522c24a"
+        }
+      ],
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "https://github.com/mesonbuild/meson/archive/1.12.1.tar.gz",
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "meson-1.12.1.tar.gz",
+      "packageFileName": "meson-1.12.1.tar.gz"
     }
   ],
   "files": [
@@ -196,7 +216,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "e5c08f37fce7aadd4f6f6ee1994508f0255004df9811ccadfd8c533c684d93bc"
+          "checksumValue": "31f12fa94c2936e750c63d2e86cf3a33b7bed1ae87c532e5299a35a51a7cd3b1"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -208,7 +228,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "b334a262ff9687da0d39a7b1aceda866db9fe9229964263939f37edcb2006bc7"
+          "checksumValue": "a39b49b7d1f7cc99d664f7a3a9a28c56f3b368777bd61da38b1df4c52e9295de"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -227,24 +247,12 @@
       "copyrightText": "NOASSERTION"
     },
     {
-      "fileName": "./meson-56879d5.diff",
+      "fileName": "./meson-intl.patch",
       "SPDXID": "SPDXRef-port-file-3",
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "3eb1a8a98855991f653708211ae9acf7515a3cca6b7022bed8761bcde75d8d43"
-        }
-      ],
-      "licenseConcluded": "NOASSERTION",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "fileName": "./meson-intl.patch",
-      "SPDXID": "SPDXRef-port-file-4",
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "f4a9ef5f1f25ba8a496aa5379cda5c20562500ba237af38eba687d0c37bc37cd"
+          "checksumValue": "d868a00013041b6b63fd7a6ea721986a7bff2d420717cbdb2c2aca71fd262c74"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -252,11 +260,11 @@
     },
     {
       "fileName": "./meson.template.in",
-      "SPDXID": "SPDXRef-port-file-5",
+      "SPDXID": "SPDXRef-port-file-4",
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "3be3a07652e9dc4c3acfb3152ec6c099ff21c9570062ca7cbcc1dc2cc8be7590"
+          "checksumValue": "6ab39aecf033539e68beab25d89524a9187e92379a82464b7d5de3ec6dd8056f"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -264,11 +272,23 @@
     },
     {
       "fileName": "./portfile.cmake",
+      "SPDXID": "SPDXRef-port-file-5",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d46311e1ee1eeb85b4bb8bdb0f6ecb010664a85a4180079456637addc6e44022"
+        }
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "fileName": "./rc-args.patch",
       "SPDXID": "SPDXRef-port-file-6",
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "5d3b31886762f711434b9aca9fb680d7b76e9d78a9ab0669dc1f31f9c88dd451"
+          "checksumValue": "a2365a34a661bc1a870dfc9892e75b58b1a18515305449cf433be4a47847a595"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -280,7 +300,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "5c6c35933b64c0ce18537e14cdb4773b3a873d0a80b739ff6caac1665c8d086b"
+          "checksumValue": "84215a2319c81818670af58db3fafe0e4555455ac55fc682c659ec6749fc063b"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -292,7 +312,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "d3d323adba1894f14e16bfd0b50732e2e31fe40f1d36014038a20ae0c70e6159"
+          "checksumValue": "be84ce6f93d4780add67d66a56a6c75e848be85e60982998aea5248cf38be2dc"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -304,7 +324,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "0b5193fab8e09c5c18a95d21c9c60e2a676873079d42d84a785ee74530a91432"
+          "checksumValue": "0b322f00eb8fff765a08b8ae7edcab236efd24029e4547308307d34111c8d18a"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -316,7 +336,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "6bbe19827c0ffd5bb865fa8db78ba436cf149521ac66ad14be7c837c95b36aa5"
+          "checksumValue": "33e05a374ccb5280eb888f895f42d738c05bf5e1b81154794876bb6f3d72dfaa"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -352,7 +372,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "e5c08f37fce7aadd4f6f6ee1994508f0255004df9811ccadfd8c533c684d93bc"
+          "checksumValue": "31f12fa94c2936e750c63d2e86cf3a33b7bed1ae87c532e5299a35a51a7cd3b1"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -364,7 +384,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "b334a262ff9687da0d39a7b1aceda866db9fe9229964263939f37edcb2006bc7"
+          "checksumValue": "a39b49b7d1f7cc99d664f7a3a9a28c56f3b368777bd61da38b1df4c52e9295de"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -376,19 +396,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "1ee376fc340e0aa6ad6a3581c94126e741468705096ac92263048a21daa86460"
-        }
-      ],
-      "licenseConcluded": "NOASSERTION",
-      "copyrightText": "NOASSERTION"
-    },
-    {
-      "fileName": "./share/vcpkg-tool-meson/meson-56879d5.diff",
-      "SPDXID": "SPDXRef-binary-file-4",
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "3eb1a8a98855991f653708211ae9acf7515a3cca6b7022bed8761bcde75d8d43"
+          "checksumValue": "81ee2e796b6d8c8edbb385069124c1b5173abcc9b05e5bd1ebcdf776da740f53"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -396,11 +404,11 @@
     },
     {
       "fileName": "./share/vcpkg-tool-meson/meson-intl.patch",
-      "SPDXID": "SPDXRef-binary-file-5",
+      "SPDXID": "SPDXRef-binary-file-4",
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "f4a9ef5f1f25ba8a496aa5379cda5c20562500ba237af38eba687d0c37bc37cd"
+          "checksumValue": "d868a00013041b6b63fd7a6ea721986a7bff2d420717cbdb2c2aca71fd262c74"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -408,11 +416,23 @@
     },
     {
       "fileName": "./share/vcpkg-tool-meson/meson.template.in",
+      "SPDXID": "SPDXRef-binary-file-5",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "6ab39aecf033539e68beab25d89524a9187e92379a82464b7d5de3ec6dd8056f"
+        }
+      ],
+      "licenseConcluded": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "fileName": "./share/vcpkg-tool-meson/rc-args.patch",
       "SPDXID": "SPDXRef-binary-file-6",
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "3be3a07652e9dc4c3acfb3152ec6c099ff21c9570062ca7cbcc1dc2cc8be7590"
+          "checksumValue": "a2365a34a661bc1a870dfc9892e75b58b1a18515305449cf433be4a47847a595"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -424,7 +444,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "5c6c35933b64c0ce18537e14cdb4773b3a873d0a80b739ff6caac1665c8d086b"
+          "checksumValue": "84215a2319c81818670af58db3fafe0e4555455ac55fc682c659ec6749fc063b"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -436,7 +456,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "7c796e2f91a774d963631ff3e05261a60c15976ce49ad5c62ea0051787c0bbfa"
+          "checksumValue": "23f0c98318130430d23d84f671d0b06c13ee19acd684e6c0dcfe6edde634a7ec"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -448,7 +468,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "39e55ea28c293f106f46a66be0b604917e054a70d1128ae82c38d54e61965309"
+          "checksumValue": "c84faf2b188b5ef68209c6339aa87ff05fc326e76e8de1c290796c5e053e3356"
         }
       ],
       "licenseConcluded": "NOASSERTION",
@@ -460,7 +480,7 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "6bbe19827c0ffd5bb865fa8db78ba436cf149521ac66ad14be7c837c95b36aa5"
+          "checksumValue": "33e05a374ccb5280eb888f895f42d738c05bf5e1b81154794876bb6f3d72dfaa"
         }
       ],
       "licenseConcluded": "NOASSERTION",
