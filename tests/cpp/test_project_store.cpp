@@ -8,6 +8,7 @@
 #include <QtCore/QTemporaryDir>
 #include <QtTest/QTest>
 #include <QtSql/QSqlDatabase>
+#include <QtSql/QSqlError>
 #include <QtSql/QSqlQuery>
 #include <QtCore/QLockFile>
 #include <QtCore/QProcess>
@@ -117,20 +118,33 @@ os._exit(73)
     void voiceLibraryV1MigrationPreservesVersions()
     {
         QTemporaryDir directory; const QString path = directory.filePath(QStringLiteral("legacy-voices.sqlite"));
-        VoiceLibrary library(path); QVERIFY(library.initialize());
-        const auto profile = library.createProfile(QStringLiteral("旧角色")); QVERIFY(profile);
-        const auto version = library.addVersion(*profile, {{QStringLiteral("provider"), QStringLiteral("qwen-cloud")}, {QStringLiteral("providerVoiceId"), QStringLiteral("Cherry")}}); QVERIFY(version);
-        const auto snapshot = library.version(*version);
+        const QString profile = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString version = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QJsonObject metadata{{QStringLiteral("provider"), QStringLiteral("qwen-cloud")},
+            {QStringLiteral("providerVoiceId"), QStringLiteral("Cherry")}};
         const QString connection = QUuid::createUuid().toString();
         {
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection); db.setDatabaseName(path); QVERIFY(db.open());
-            QSqlQuery query(db); QVERIFY(query.exec(QStringLiteral("DROP TABLE profile_defaults"))); QVERIFY(query.exec(QStringLiteral("UPDATE library SET version=1")));
+            QSqlQuery query(db);
+            for (const auto *sql : {
+                "CREATE TABLE library(version INTEGER NOT NULL)",
+                "CREATE TABLE profiles(id TEXT PRIMARY KEY,name TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE voice_versions(id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,metadata TEXT NOT NULL,reference_path TEXT NOT NULL,reference_sha256 BLOB,created_at INTEGER NOT NULL)",
+                "INSERT INTO library VALUES(1)"}) QVERIFY(query.exec(QString::fromLatin1(sql)));
+            query.prepare(QStringLiteral("INSERT INTO profiles VALUES(?,?,0)")); query.addBindValue(profile); query.addBindValue(QStringLiteral("旧角色")); QVERIFY(query.exec());
+            query.prepare(QStringLiteral("INSERT INTO voice_versions VALUES(?,?,?,?,?,?)"));
+            query.addBindValue(version); query.addBindValue(profile); query.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
+            query.addBindValue(QStringLiteral("")); query.addBindValue(QByteArray()); query.addBindValue(0);
+            QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
         }
         QSqlDatabase::removeDatabase(connection);
-        QVERIFY(library.defaultVersion(*profile).isEmpty());
-        QCOMPARE(library.version(*version), snapshot);
-        QVERIFY(library.initialize()); QVERIFY(library.setDefaultVersion(*profile, *version));
-        QCOMPARE(library.defaultVersion(*profile), *version); QCOMPARE(library.version(*version), snapshot);
+        VoiceLibrary library(path); QVERIFY(library.initialize());
+        QVERIFY(library.defaultVersion(profile).isEmpty());
+        const auto migrated = library.version(version); QVERIFY(migrated);
+        QCOMPARE(migrated->value(QStringLiteral("voiceId")).toString(), profile);
+        QCOMPARE(migrated->value(QStringLiteral("metadata")).toObject(), metadata);
+        QVERIFY(library.initialize()); QVERIFY(library.setDefaultVersion(profile, version));
+        QCOMPARE(library.defaultVersion(profile), version); QCOMPARE(library.version(version), migrated);
     }
     void voiceDefaultsDoNotChangeVersionsOrProjectSnapshots()
     {

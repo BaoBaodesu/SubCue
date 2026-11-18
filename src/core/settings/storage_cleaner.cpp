@@ -22,12 +22,18 @@ QString joinRoot(const QString &root, const QString &relative)
 } // namespace
 
 StorageCleaner::StorageCleaner(QString projectRoot, QString modelsRoot, QString keepBuildDirectory,
-                               QStringList protectedPaths)
+                               QStringList protectedPaths, QString runtimeDataDirectory)
     : projectRoot_(normalize(projectRoot))
     , modelsRoot_(normalize(modelsRoot))
     , keepBuildDirectory_(normalize(keepBuildDirectory))
     , protectedPaths_(std::move(protectedPaths))
+    , runtimeDataDirectory_(normalize(runtimeDataDirectory))
 {
+    if (runtimeDataDirectory_.isEmpty()) return;
+    for (const auto &name : {QStringLiteral("voices.sqlite"), QStringLiteral("voices.sqlite.assets"),
+        QStringLiteral("voice-migration-backups"), QStringLiteral("voice-preview-cache")}) {
+        protectedPaths_.append(QDir(runtimeDataDirectory_).filePath(name));
+    }
 }
 
 QString StorageCleaner::normalize(const QString &path) const
@@ -172,6 +178,15 @@ QVector<StorageTarget> StorageCleaner::scan() const
     const QString appData = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     appendIfExists(&targets, {QStringLiteral("cache-logs"), QStringLiteral("cache"),
         QStringLiteral("应用日志"), QDir(appData).filePath(QStringLiteral("SubCue/logs"))});
+
+    if (!runtimeDataDirectory_.isEmpty()) {
+        appendIfExists(&targets, {QStringLiteral("cache-qwen-prompts"), QStringLiteral("cache"),
+            QStringLiteral("Qwen 参考特征缓存（可重新提取）"),
+            QDir(runtimeDataDirectory_).filePath(QStringLiteral("voice-runtime-cache/prompt-cache-v1"))});
+        appendIfExists(&targets, {QStringLiteral("cache-voice-auditions"), QStringLiteral("cache"),
+            QStringLiteral("未应用的声音创建试听"),
+            QDir(runtimeDataDirectory_).filePath(QStringLiteral("voice-auditions"))});
+    }
 
     // Worker 临时文件由其所有者释放，通用清理不接管生命周期。
 

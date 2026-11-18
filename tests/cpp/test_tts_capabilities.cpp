@@ -76,6 +76,29 @@ private slots:
         restricted.referenceLanguages.clear();
         QVERIFY(!request.validate(restricted, &error));
     }
+    void voicePackageIdentityUsesV2WithoutChangingLegacyInput()
+    {
+        auto request = japaneseReferenceChineseTarget();
+        const auto legacyHash = request.inputHash();
+        QCOMPARE(request.snapshot().value(QStringLiteral("hashVersion")).toInt(), 1);
+        const auto caps = localCapabilities(LocalTtsProvider::Kind::QwenBase);
+        request.provider = caps.provider; request.model = caps.model; request.effectiveParameters = QJsonObject{{QStringLiteral("seed"), 7}};
+        request.voicePackageId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        request.referenceSchemeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        request.engineBindingId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QString error;
+        QCOMPARE(request.snapshot().value(QStringLiteral("hashVersion")).toInt(), 2);
+        QVERIFY(request.inputHash() != legacyHash);
+        const auto restored = TtsRequest::fromSnapshot(request.snapshot(), caps, &error);
+        QVERIFY2(restored, qPrintable(error));
+        QCOMPARE(restored->voicePackageId, request.voicePackageId);
+        QCOMPARE(restored->referenceSchemeId, request.referenceSchemeId);
+        QCOMPARE(restored->engineBindingId, request.engineBindingId);
+        QCOMPARE(restored->inputHash(), request.inputHash());
+        auto invalid = request.snapshot(); invalid.insert(QStringLiteral("referenceSchemeId"), QStringLiteral("missing"));
+        QVERIFY(!TtsRequest::fromSnapshot(invalid, caps, &error));
+    }
+
     void enginesWithoutReferenceLanguagesFallBackToTargetLanguages()
     {
         const auto caps = localCapabilities(LocalTtsProvider::Kind::QwenBase);

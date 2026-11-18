@@ -94,7 +94,7 @@ class TtsWorkerTests(unittest.TestCase):
                         return tracked(Model())
                     def create_voice_clone_prompt(self, **kwargs):
                         if phase == 'reference': raise ValueError('fixture reference failure')
-                        return tracked(Buffer())
+                        return [tracked(Buffer())]
                     def generate_voice_clone(self, **kwargs):
                         calls.append({key: value for key, value in kwargs.items() if key != 'voice_clone_prompt'})
                         if phase == 'generate' and len(calls) == 2:
@@ -129,7 +129,7 @@ class TtsWorkerTests(unittest.TestCase):
                 errors = [event for event in events if event['type'] == 'error']
                 results = [event for event in events if event['type'] == 'result']
                 if phase == 'success':
-                    self.assertEqual(len(results), 3)
+                    self.assertEqual(len(results), 3, events)
                     self.assertEqual(errors, [])
                     self.assertIs(calls[0]['do_sample'], False)
                     self.assertEqual(calls[0]['repetition_penalty'], 1.15)
@@ -175,6 +175,40 @@ class TtsWorkerTests(unittest.TestCase):
             for invalid in ({'durationFactor': float('nan')}, {'durationFactor': True}, {'durationFactor': 2.01}, {'emotion': 'happy'}, {'emotion': 'unknown', 'emotionStrength': .2}, {'emotion': 'happy', 'emotionStrength': 0}):
                 job['parameters'] = invalid
                 with self.assertRaises(ValueError): worker.validate_jobs([job], False, transcript_required=False, index_controls=True)
+    def test_prompt_cache_is_safe_portable_and_content_keyed(self):
+        sys.path.insert(0, str(WORKER.parent))
+        import tts_python_worker as worker
+        from dataclasses import dataclass
+        import torch
+
+        @dataclass
+        class Prompt:
+            ref_code: object
+            ref_spk_embedding: object
+            x_vector_only_mode: bool
+            icl_mode: bool
+            ref_text: str
+
+        with tempfile.TemporaryDirectory() as root:
+            job = self.job(referenceText='日文の参考', referenceLanguage='Japanese', referenceSha256='12' * 32)
+            session = {'diskCache': Path(root), 'checked': {'modelVersion': 'fixture-model'},
+                       'model': SimpleNamespace(model=SimpleNamespace(device='cpu')), 'promptType': Prompt}
+            key = worker.prompt_cache_key(job, 'fixture-model')
+            self.assertNotEqual(key, worker.prompt_cache_key(job, 'other-model'))
+            self.assertNotEqual(key, worker.prompt_cache_key(dict(job, referenceText='変更'), 'fixture-model'))
+            item = Prompt(torch.tensor([[1, 2], [3, 4]], dtype=torch.int64),
+                          torch.tensor([0.25, -0.5], dtype=torch.float32), False, True, job['referenceText'])
+            self.assertTrue(worker.save_cached_prompt(session, key, job, [item]))
+            restored = worker.load_cached_prompt(session, job)
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored[0].ref_code.tolist(), [[1, 2], [3, 4]])
+            self.assertEqual(restored[0].ref_text, job['referenceText'])
+            self.assertTrue((Path(root) / (key + '.safetensors')).is_file())
+            self.assertFalse(list(Path(root).glob('*.pt')))
+            (Path(root) / (key + '.safetensors')).write_bytes(b'not a tensor file or pickle')
+            self.assertIsNone(worker.load_cached_prompt(session, job))
+            self.assertFalse((Path(root) / (key + '.json')).exists())
+
     def job(self, **updates):
         result = {'jobId': str(uuid.uuid4()), 'spokenText': 'Mock 测试，不是真实配音',
                   'language': 'Chinese', 'inputHash': 'ab' * 32}

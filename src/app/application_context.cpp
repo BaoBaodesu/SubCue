@@ -2,6 +2,7 @@
 
 #include "playback/playback_engine.h"
 #include "inference/inference_manager.h"
+#include "tts/local_tts_runtime.h"
 
 #include <utility>
 #include <QtCore/QPromise>
@@ -35,10 +36,18 @@ ApplicationContext::ApplicationContext(
 
 ApplicationContext::~ApplicationContext()
 {
+    if (qwenRuntime_) qwenRuntime_->cancelAndWait();
     audioProcessingTasks_.waitForDone();
     projectStorageTasks_.waitForDone();
     unbindAudioClients();
     if (audioDevice) audioDevice->stop();
+}
+
+std::shared_ptr<LocalTtsRuntime> ApplicationContext::qwenRuntime()
+{
+    if (!qwenRuntime_) qwenRuntime_ = std::make_shared<LocalTtsRuntime>(
+        QFileInfo(settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-runtime-cache")));
+    return qwenRuntime_;
 }
 
 namespace {
@@ -58,6 +67,11 @@ QFuture<void> submitTask(QThreadPool &pool, std::function<void()> task)
     return future;
 }
 }
+bool ApplicationContext::backgroundTasksRunning() const
+{
+    return projectStorageTasks_.activeThreadCount() != 0 || audioProcessingTasks_.activeThreadCount() != 0;
+}
+
 QFuture<void> ApplicationContext::submitProjectStorage(std::function<void()> task)
 {
     return submitTask(projectStorageTasks_, std::move(task));

@@ -1,4 +1,5 @@
 #pragma once
+#include "tts/voice_package_store.h"
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonArray>
 #include <QtCore/QString>
@@ -8,7 +9,7 @@
 namespace subcue {
 class ProjectStore;
 
-// 全局档案可重命名、停用，声音版本只新增；项目复制版本，不持有跨库外键。
+// 旧 Controller 的临时兼容门面；新代码使用 VoicePackageStore。
 class VoiceLibrary final {
 public:
     explicit VoiceLibrary(QString path);
@@ -30,6 +31,6 @@ public:
     bool copyVersionToProject(const QString &id, ProjectStore &project, QString *error = nullptr,
         const std::atomic<bool> *cancel = nullptr) const;
 private:
-    QString path_;
+    VoicePackageStore store_;
 };
 }

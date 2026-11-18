@@ -36,7 +36,9 @@ if(SUBCUE_LOCAL_INFERENCE AND SUBCUE_PYTHON_ROOT STREQUAL "")
 endif()
 
 set(CMAKE_PREFIX_PATH "C:/Qt/6.10.3/msvc2022_64")
+list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg_installed/x64-windows")
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Sql Test)
+find_package(minizip-ng CONFIG REQUIRED)
 
 set(SUBCUE_FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg_installed/x64-windows")
 find_path(SUBCUE_FFMPEG_INCLUDE_DIR libavformat/avformat.h
@@ -136,6 +138,8 @@ qt_add_library(SubCueCore STATIC
     src/core/common/provider_types.h
     src/core/inference/inference_manager.cpp
     src/core/inference/inference_manager.h
+    src/core/inference/inference_process_group.cpp
+    src/core/inference/inference_process_group.h
     src/core/cache/cache_key.cpp
     src/core/cache/cache_key.h
     src/core/cache/analysis_cache.cpp
@@ -210,6 +214,15 @@ qt_add_library(SubCueCore STATIC
     src/core/tts/tts_types.h
     src/core/tts/local_tts_provider.h
     src/core/tts/local_tts_provider.cpp
+    src/core/tts/local_tts_runtime.h
+    src/core/tts/local_tts_runtime.cpp
+    src/core/tts/model_registry.h
+    src/core/tts/model_registry.cpp
+    src/core/tts/voice_package_types.h
+    src/core/tts/voice_package_store.h
+    src/core/tts/voice_package_store.cpp
+    src/core/tts/voice_package_archive.h
+    src/core/tts/voice_package_archive.cpp
     src/core/tts/cloud_tts_provider.h
     src/core/tts/cloud_tts_provider.cpp
     src/core/roughcut/rough_cut_types.h
@@ -287,7 +300,7 @@ target_include_directories(SubCueCore PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core
 )
-target_link_libraries(SubCueCore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::Sql SubCue::FFmpeg)
+target_link_libraries(SubCueCore PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Quick Qt6::Sql SubCue::FFmpeg MINIZIP::minizip-ng)
 target_compile_definitions(SubCueCore PUBLIC
     SUBCUE_MODELS_ROOT="${SUBCUE_MODELS_ROOT}"
     SUBCUE_PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -344,6 +357,10 @@ if(SUBCUE_BUILD_APP)
         src/app/tts_task_controller.cpp
         src/app/voice_library_controller.h
         src/app/voice_library_controller.cpp
+        src/app/voice_package_controller.h
+        src/app/voice_package_controller.cpp
+        src/app/voice_creation_controller.h
+        src/app/voice_creation_controller.cpp
         src/app/voice_studio_controller.h
         src/app/voice_studio_controller.cpp
         src/app/voice_audio_controller.h
@@ -372,6 +389,8 @@ if(SUBCUE_BUILD_APP)
             src/app/qml/VoicePreviewTransport.qml
             src/app/qml/VoiceLibraryPage.qml
             src/app/qml/VoiceLibraryDialog.qml
+            src/app/qml/VoicePackagePanel.qml
+            src/app/qml/VoiceCreationPanel.qml
             src/app/qml/VoiceWorkspace.qml
             src/app/qml/SubtitleWorkspace.qml
             src/app/qml/RoughCutWorkspace.qml
@@ -457,6 +476,7 @@ if(SUBCUE_BUILD_APP)
             "${CMAKE_SOURCE_DIR}/tools/tts_external_engines.py"
             "${CMAKE_SOURCE_DIR}/tools/tts_engine_preflight.py"
             "${CMAKE_SOURCE_DIR}/licenses/NOTICE.txt"
+            "${CMAKE_SOURCE_DIR}/docs/third-party-licenses.md"
             "${CMAKE_SOURCE_DIR}/src/app/qml/Main.qml"
             "${CMAKE_SOURCE_DIR}/src/app/qml/AboutWindow.qml"
         )

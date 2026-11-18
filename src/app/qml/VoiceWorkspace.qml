@@ -13,8 +13,24 @@ Item {
     property var voices: typeof voiceLibrary === "undefined" ? null : voiceLibrary
     property var previewPlayer: typeof audioPreview === "undefined" ? null : audioPreview
     property var audio: typeof voiceAudio === "undefined" ? null : voiceAudio
+    property var packages: typeof voicePackages === "undefined" ? null : voicePackages
+    property var creation: typeof voiceCreation === "undefined" ? null : voiceCreation
+    property string studioMode: "project"
+    property string enginePython: pythonPath.text
+    property string modelDirectory: qwenModelPath.text
+    function openFreeStudio() {
+        if (typeof appRouter !== "undefined") appRouter.switchTo("voice")
+        studioMode = "free"
+        localEngine.currentIndex = 0
+        localEngine.acceptedIndex = 0
+        loadEngineSettings()
+        if (packages) packages.refresh(false)
+        if (voices) voices.refresh(voices.selectedProfile)
+    }
     signal requestVoiceLibrary()
+    signal requestCloudLibrary()
     signal requestVoiceCreation()
+    signal requestVoiceVersion(string packageId)
     property bool externalModalEditing: false
     readonly property bool generating: typeof ttsTasks !== "undefined" && ttsTasks !== null && ttsTasks.busy
     readonly property bool storageBusy: typeof projectSession !== "undefined" && projectSession && (projectSession.busy || projectSession.savePending)
@@ -83,7 +99,8 @@ Item {
         if (metadata.providerVoiceId) return qsTr("属于通义云端")
         if (metadata.qualityState !== "approved") return qsTr("参考素材尚未确认")
         if (capabilities.transcriptRequired && !(metadata.referenceText || "").trim()) return qsTr("参考文字尚未确认")
-        if (metadata.referenceLanguage && capabilities.languages.indexOf(metadata.referenceLanguage) < 0) return qsTr("当前引擎不支持参考语言")
+        const referenceLanguages = (capabilities.referenceLanguages || []).length > 0 ? capabilities.referenceLanguages : capabilities.languages
+        if (metadata.referenceLanguage && referenceLanguages.indexOf(metadata.referenceLanguage) < 0) return qsTr("当前引擎不支持参考语言")
         return ""
     }
     readonly property var suggestedVersions: voices ? voices.versions.filter(function(row) { return showUnavailableLocal.checked || !localVoiceUnavailableReason(row) }).sort(function(a, b) { return voiceRank(a) - voiceRank(b) }) : []
@@ -96,7 +113,7 @@ Item {
     }
     property real voiceRatio: 0.3
     property real inspectorRatio: 0.3
-    onHeightChanged: if (height > 0 && height < 650 && voiceSequencePanel) voiceSequencePanel.SplitView.preferredHeight = 96
+    onHeightChanged: if (height > 0 && height < 650 && voiceSequencePanel) voiceSequencePanel.SplitView.preferredHeight = 188
     onWidthChanged: {
         if (width >= 900) inspectorDrawer.close()
     }
@@ -173,11 +190,12 @@ Item {
         if (voices) for (const profile of voices.profiles) if (profile.id === voices.selectedProfile) return profile.name
         return qsTr("项目音色")
     }
-    function assignVoice(versionId, scope, name) {
+    function assignVoice(versionId, scope, name, schemeId, bindingId) {
         if (scope === "default" && versionId !== controller.defaultVoiceVersionId && controller.inheritedVoiceCount() > 0) {
             defaultVoiceDialog.versionId = versionId; defaultVoiceDialog.voiceName = name
+            defaultVoiceDialog.schemeId = schemeId || ""; defaultVoiceDialog.bindingId = bindingId || ""
             defaultVoiceDialog.affected = controller.inheritedVoiceCount(); defaultVoiceDialog.open()
-        } else controller.bindVoiceVersion(versionId, scope, name)
+        } else controller.bindVoiceVersion(versionId, scope, name, schemeId || "", bindingId || "")
     }
     function requestExport() { if (!storageBusy && commitPending()) { wavOptions.summary = controller.exportSummary(); wavOptions.open() } }
     function appendText() { if (commitPending()) { textOperation = "append"; pastedText.text = ""; textDialog.open() } }
@@ -271,6 +289,7 @@ Item {
     Connections {
         target: voices
         function onAuditionRequested(path, sha256) { if (workspace.visible && !externalModalEditing && previewPlayer) previewPlayer.play(path, sha256) }
+        function onAuditionResetRequested() { if (previewPlayer && (previewPlayer.loading || previewPlayer.playing || previewPlayer.paused)) previewPlayer.stop() }
         function onVoiceSelected(versionId, name) { if (controller && workspace.visible && !externalModalEditing) assignVoice(versionId, requestedVoiceScope, name) }
     }
     Connections {
@@ -381,7 +400,9 @@ Item {
                         const requested = currentIndex
                         currentIndex = acceptedIndex
                         if (!commitPending()) return
-                        acceptedIndex = requested; currentIndex = requested; loadEngineSettings(); viewSaveDelay.restart()
+                        acceptedIndex = requested; currentIndex = requested
+                        if (requested !== 0) workspace.studioMode = "project"
+                        loadEngineSettings(); viewSaveDelay.restart()
                     }
                 }
                 SubButton {
@@ -451,6 +472,7 @@ Item {
                     color: Theme.panel
                     ScrollView {
                         id: voicePickerScroll
+                        objectName: "voicePickerScroll"
                         anchors.fill: parent; anchors.margins: 12
                         contentWidth: availableWidth; clip: true; rightPadding: Theme.scrollBarSize
                         ColumnLayout {
@@ -459,9 +481,16 @@ Item {
                             Label { text: qsTr("音色分配"); font.bold: true; color: Theme.text; Layout.fillWidth: true }
                             SubButton { text: qsTr("+ 添加音色"); onClicked: if (commitPending()) requestVoiceCreation() }
                         }
-                        Label { text: qsTr("默认旁白用于新句与未覆盖句；局部音色保持独立。"); wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.secondaryText }
-                        Label { text: qsTr("应用范围"); color: Theme.secondaryText }
-                        SubComboBox { id: voiceScope; Layout.fillWidth: true; enabled: !voices || !voices.busy; model: [qsTr("默认旁白"), qsTr("当前句"), qsTr("当前段"), qsTr("全部未绑定句子"), qsTr("选中句")] }
+                        TabBar {
+                            id: studioModeTabs; objectName: "voiceStudioModeTabs"; visible: localEngine.currentIndex === 0; Layout.fillWidth: true
+                            currentIndex: workspace.studioMode === "free" ? 1 : 0
+                            onCurrentIndexChanged: workspace.studioMode = currentIndex === 1 ? "free" : "project"
+                            TabButton { text: qsTr("工程配音"); background: Rectangle { color: parent.checked ? Theme.selection : Theme.panel; border.color: parent.checked ? Theme.accent : Theme.border } }
+                            TabButton { objectName: "freeVoiceMode"; text: qsTr("自由配音"); background: Rectangle { color: parent.checked ? Theme.selection : Theme.panel; border.color: parent.checked ? Theme.accent : Theme.border } }
+                        }
+                        Label { visible: workspace.studioMode === "project"; text: qsTr("默认旁白用于新句与未覆盖句；局部音色保持独立。"); wrapMode: Text.Wrap; Layout.fillWidth: true; color: Theme.secondaryText }
+                        Label { visible: workspace.studioMode === "project"; text: qsTr("应用范围"); color: Theme.secondaryText }
+                        SubComboBox { id: voiceScope; visible: workspace.studioMode === "project"; Layout.fillWidth: true; enabled: !voices || !voices.busy; model: [qsTr("默认旁白"), qsTr("当前句"), qsTr("当前段"), qsTr("全部未绑定句子"), qsTr("选中句")] }
                         SubTextField { id: cloudVoiceSearch; visible: localEngine.currentIndex === 1; Layout.fillWidth: true; placeholderText: qsTr("搜索音色名称") }
                         SubComboBox { id: builtinVoice; objectName: "voiceBuiltinSelector"; visible: localEngine.currentIndex === 1; Layout.fillWidth: true; textRole: "name"; model: cloudVoiceChoices
                             displayText: currentIndex < 0 ? qsTr("原选择不可用，请重新选择") : currentText
@@ -477,51 +506,68 @@ Item {
                         SubCheckBox { id: showUnavailableVoices; visible: localEngine.currentIndex === 1; text: qsTr("显示不可用音色") }
                         SubButton { visible: localEngine.currentIndex === 1 && !!selectedCloudVoice.hasPreview; text: selectedCloudVoice.builtin ? qsTr("试听官方样本") : qsTr("试听参考样本"); enabled: voices && !voices.busy && selectedCloudVoice.compatible; onClicked: { auditionSource = selectedCloudVoice.builtin ? qsTr("官方试听样本 · 不调用合成") : qsTr("音色参考样本 · 非合成效果"); voices.previewCloudVoice(selectedCloudVoice.id) } }
                         Label { visible: localEngine.currentIndex === 1; Layout.fillWidth: true; wrapMode: Text.Wrap; text: (voices && voices.statusText ? voices.statusText + "\n" : "") + (selectedCloudVoice.description ? selectedCloudVoice.description + qsTr(" · 中文\n") : "") + qsTr("官方目录 v2 · 2026-10-17 · 北京 Flash\n目录不代表权限；无样本时，选用后确认费用生成试听。") + (voices && voices.voiceCatalog.message ? "\n" + voices.voiceCatalog.message : ""); color: Theme.secondaryText; maximumLineCount: 5; elide: Text.ElideRight; ToolTip.visible: voiceCatalogHover.hovered; ToolTip.text: text; HoverHandler { id: voiceCatalogHover } }
+                        SubButton { visible: localEngine.currentIndex === 1; text: qsTr("云端音色管理"); onClicked: requestCloudLibrary() }
                         SubButton { id: cloudVoiceAdvanced; visible: localEngine.currentIndex === 1; checkable: true; text: qsTr("高级音色详情") }
                         TextEdit { visible: cloudVoiceAdvanced.checked && localEngine.currentIndex === 1; readOnly: true; selectByMouse: true; Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere; color: Theme.secondaryText; text: selectedCloudVoice.id || ""; textFormat: TextEdit.PlainText }
-                        SubCheckBox { id: showUnavailableLocal; visible: localEngine.currentIndex !== 1; text: qsTr("显示不可用音色") }
-                        SubTextField { id: localVoiceSearch; objectName: "localVoiceSearch"; visible: localEngine.currentIndex !== 1; Layout.fillWidth: true; placeholderText: qsTr("筛选本页本地音色"); selectByMouse: true }
-                        ListView {
-                            id: voiceProfiles
-                            visible: localEngine.currentIndex !== 1
-                            Layout.fillWidth: true; Layout.preferredHeight: Math.max(40, contentHeight); interactive: false; clip: true
-                            model: voices ? voices.profiles.filter(function(row) { return row.name.toLowerCase().indexOf(localVoiceSearch.text.toLowerCase()) >= 0 }) : []
-                            ScrollBar.vertical: SubScrollBar {}
-                            delegate: ItemDelegate {
-                                required property var modelData
-                                width: voiceProfiles.width
-                                contentItem: Label { textFormat: Text.PlainText; text: modelData.name; color: Theme.text; elide: Text.ElideRight }
-                                highlighted: voices && voices.selectedProfile === modelData.id
-                                background: Rectangle { color: parent.highlighted ? Theme.selection : parent.hovered ? Theme.listHover : Theme.panel; border.color: parent.activeFocus ? Theme.accent : "transparent" }
-                                enabled: voices && !voices.busy
-                                onClicked: voices.refresh(modelData.id)
+                        ColumnLayout {
+                            visible: localEngine.currentIndex !== 1 && workspace.studioMode === "project"
+                            Layout.fillWidth: true
+                            SubCheckBox { id: showUnavailableLocal; text: qsTr("显示不可用音色") }
+                            SubTextField { id: localVoiceSearch; objectName: "localVoiceSearch"; Layout.fillWidth: true; placeholderText: qsTr("筛选本页本地音色"); selectByMouse: true }
+                            ListView {
+                                id: voiceProfiles
+                                Layout.fillWidth: true; Layout.preferredHeight: Math.max(40, contentHeight); interactive: false; clip: true
+                                model: voices ? voices.profiles.filter(function(row) { return row.name.toLowerCase().indexOf(localVoiceSearch.text.toLowerCase()) >= 0 }) : []
+                                ScrollBar.vertical: SubScrollBar {}
+                                delegate: ItemDelegate {
+                                    required property var modelData
+                                    width: voiceProfiles.width
+                                    contentItem: Label { textFormat: Text.PlainText; text: modelData.name; color: Theme.text; elide: Text.ElideRight }
+                                    highlighted: voices && voices.selectedProfile === modelData.id
+                                    background: Rectangle { color: parent.highlighted ? Theme.selection : parent.hovered ? Theme.listHover : Theme.panel; border.color: parent.activeFocus ? Theme.accent : "transparent" }
+                                    enabled: voices && !voices.busy
+                                    onClicked: voices.refresh(modelData.id)
+                                }
+                                Label { anchors.centerIn: parent; visible: voiceProfiles.count === 0; text: localVoiceSearch.text ? qsTr("本页没有匹配音色") : qsTr("先在音色库添加声音"); color: Theme.secondaryText }
                             }
-                            Label { anchors.centerIn: parent; visible: voiceProfiles.count === 0; text: localVoiceSearch.text ? qsTr("本页没有匹配音色") : qsTr("先在音色库添加声音"); color: Theme.secondaryText }
-                        }
-                        RowLayout {
-                            visible: localEngine.currentIndex !== 1
-                            SubButton { text: qsTr("上一页"); enabled: voices && !voices.busy && voices.profileOffset > 0; onClicked: voices.refresh(voices.selectedProfile, false, Math.max(0, voices.profileOffset - 50), 0) }
-                            SubButton { text: qsTr("下一页"); enabled: voices && !voices.busy && voices.profiles.length === 50; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset + 50, 0) }
-                        }
-                        ListView {
-                            id: voiceVersions
-                            visible: localEngine.currentIndex !== 1
-                            Layout.fillWidth: true; Layout.preferredHeight: Math.max(40, contentHeight); interactive: false; clip: true; spacing: 8
-                            model: workspace.suggestedVersions
-                            ScrollBar.vertical: SubScrollBar {}
-                            delegate: ColumnLayout {
-                                required property var modelData
-                                width: voiceVersions.width
-                                Label { textFormat: Text.PlainText; Layout.fillWidth: true; color: Theme.text; wrapMode: Text.Wrap; text: modelData.metadata.preset ? modelData.metadata.preset.name : (modelData.metadata.referenceText || qsTr("参考音色版本")); maximumLineCount: 2; elide: Text.ElideRight }
-                                Label { text: (controller && controller.defaultVoiceVersionId === modelData.id ? qsTr("默认旁白 · ") : "") + (controller && controller.selected.voiceVersionId === modelData.id ? qsTr("当前句已分配 · ") : "") + (localVoiceUnavailableReason(modelData) || qsTr("已审核参考")); color: Theme.secondaryText; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                                SubButton { text: qsTr("试听参考样本"); visible: !!modelData.referencePath; enabled: previewPlayer && !previewPlayer.loading; onClicked: { auditionSource = qsTr("本地参考样本 · 非合成效果"); previewPlayer.play(modelData.referencePath, modelData.referenceSha256) } }
-                                SubButton { text: qsTr("分配给%1").arg(voiceScope.currentText); enabled: controller && !controller.modifying && (voiceScope.currentIndex === 0 || controller.selectedId !== "") && !localVoiceUnavailableReason(modelData); onClicked: if (commitPending()) assignVoice(modelData.id, ["default", "selected", "paragraph", "unbound", "selection"][voiceScope.currentIndex], selectedVoiceName()) }
+                            RowLayout {
+                                SubButton { text: qsTr("上一页"); enabled: voices && !voices.busy && voices.profileOffset > 0; onClicked: voices.refresh(voices.selectedProfile, false, Math.max(0, voices.profileOffset - 50), 0) }
+                                SubButton { text: qsTr("下一页"); enabled: voices && !voices.busy && voices.profiles.length === 50; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset + 50, 0) }
+                            }
+                            ListView {
+                                id: voiceVersions
+                                Layout.fillWidth: true; Layout.preferredHeight: Math.max(40, contentHeight); interactive: false; clip: true; spacing: 8
+                                model: workspace.suggestedVersions
+                                ScrollBar.vertical: SubScrollBar {}
+                                delegate: ColumnLayout {
+                                    required property var modelData
+                                    width: voiceVersions.width
+                                    Label { textFormat: Text.PlainText; Layout.fillWidth: true; color: Theme.text; wrapMode: Text.Wrap; text: modelData.metadata.preset ? modelData.metadata.preset.name : (modelData.metadata.referenceText || qsTr("参考音色版本")); maximumLineCount: 2; elide: Text.ElideRight }
+                                    Label { text: (controller && controller.defaultVoiceVersionId === modelData.id ? qsTr("默认旁白 · ") : "") + (controller && controller.selected.voiceVersionId === modelData.id ? qsTr("当前句已分配 · ") : "") + (localVoiceUnavailableReason(modelData) || qsTr("已审核参考")); color: Theme.secondaryText; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                                    SubButton { text: qsTr("试听参考样本"); visible: !!modelData.referencePath; enabled: previewPlayer && !previewPlayer.loading; onClicked: { auditionSource = qsTr("本地参考样本 · 非合成效果"); previewPlayer.play(modelData.referencePath, modelData.referenceSha256) } }
+                                    SubButton { text: qsTr("分配给%1").arg(voiceScope.currentText); enabled: controller && !controller.modifying && (voiceScope.currentIndex === 0 || controller.selectedId !== "") && !localVoiceUnavailableReason(modelData); onClicked: if (commitPending()) assignVoice(modelData.id, ["default", "selected", "paragraph", "unbound", "selection"][voiceScope.currentIndex], selectedVoiceName()) }
+                                }
+                            }
+                            RowLayout {
+                                SubButton { text: qsTr("较新版本"); enabled: voices && !voices.busy && voices.versionOffset > 0; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset, Math.max(0, voices.versionOffset - 50)) }
+                                SubButton { text: qsTr("较旧版本"); enabled: voices && !voices.busy && voiceVersions.count === 50; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset, voices.versionOffset + 50) }
                             }
                         }
-                        RowLayout {
-                            visible: localEngine.currentIndex !== 1
-                            SubButton { text: qsTr("较新版本"); enabled: voices && !voices.busy && voices.versionOffset > 0; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset, Math.max(0, voices.versionOffset - 50)) }
-                            SubButton { text: qsTr("较旧版本"); enabled: voices && !voices.busy && voiceVersions.count === 50; onClicked: voices.refresh(voices.selectedProfile, false, voices.profileOffset, voices.versionOffset + 50) }
+                        VoicePackagePanel {
+                            visible: localEngine.currentIndex === 0 && workspace.studioMode === "free"
+                            Layout.fillWidth: true
+                            controller: workspace.packages
+                            library: workspace.voices
+                            creation: workspace.creation
+                            preview: workspace.previewPlayer
+                            enginePython: workspace.enginePython
+                            modelDirectory: workspace.modelDirectory
+                            onCreateRequested: workspace.requestVoiceCreation()
+                            onCreateVersionRequested: function(packageId) { workspace.requestVoiceVersion(packageId) }
+                            onUseVoice: function(versionId, displayName, schemeId, bindingId) {
+                                if (commitPending()) assignVoice(versionId, controller && controller.defaultVoiceVersionId === "" ? "default" : "selected", displayName, schemeId, bindingId)
+                            }
+                            onOpenEngineSettings: if (workspace.Window.window) workspace.Window.window.openSettings("voice", "settingsVoicePython")
                         }
                     }
                     }
@@ -743,7 +789,7 @@ Item {
             Rectangle {
                 id: voiceSequencePanel
                 visible: !sequenceCollapsed
-                SplitView.preferredHeight: workspace.height < 650 ? 96 : 178; SplitView.minimumHeight: 88
+                SplitView.preferredHeight: workspace.height < 650 ? 188 : 208; SplitView.minimumHeight: 168
                 color: Theme.panelSecondary
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 8
@@ -762,7 +808,6 @@ Item {
                         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 6; orientation: ListView.Horizontal; reuseItems: true
                         model: controller
                         keyNavigationEnabled: false
-                        ScrollBar.horizontal: SubScrollBar {}
                         delegate: ItemDelegate {
                             required property string segmentId
                             required property string body
@@ -772,7 +817,8 @@ Item {
                             readonly property var peaks: wave && audio ? audio.waveform(segmentId) : []
                             readonly property real playheadRatio: wave && previewPlayer && audio && audio.ownsPlayback() ? (previewPlayer.positionUs * 48000 / 1000000 - Number(wave.position)) / (Number(wave.end) - Number(wave.start)) : -1
                             onPeaksChanged: waveform.requestPaint()
-                            width: Math.max(120, Math.min(1600, sequenceZoom.value * (wave ? (Number(wave.end) - Number(wave.start)) / 48000 : 2))); height: sequence.height
+                            width: Math.max(120, Math.min(1600, sequenceZoom.value * (wave ? (Number(wave.end) - Number(wave.start)) / 48000 : 2)))
+                            height: Math.max(48, sequence.height)
                             highlighted: controller && controller.selectedId === segmentId
                             contentItem: ColumnLayout {
                                 spacing: 4
@@ -824,6 +870,14 @@ Item {
                             onClicked: if (commitPending()) { choose(segmentId); if (wave && audio) audio.seek(segmentId, 0); manuscript.forceActiveFocus() }
                         }
                         Label { visible: sequence.count === 0; anchors.centerIn: parent; text: qsTr("文稿分句后，逐句音频会显示在这里。"); color: Theme.secondaryText }
+                    }
+                    SubScrollBar {
+                        orientation: Qt.Horizontal
+                        Layout.fillWidth: true; Layout.preferredHeight: Theme.scrollBarSize
+                        interactive: true
+                        size: sequence.width / Math.max(1, sequence.contentWidth)
+                        position: sequence.contentX / Math.max(1, sequence.contentWidth - sequence.width)
+                        onPositionChanged: if (pressed) sequence.contentX = position * Math.max(0, sequence.contentWidth - sequence.width)
                     }
                 }
             }
@@ -944,10 +998,11 @@ Item {
     }
     Dialog {
         id: defaultVoiceDialog; property string versionId; property string voiceName; property int affected: 0
+        property string schemeId: ""; property string bindingId: ""
         anchors.centerIn: parent; modal: true; width: Math.min(520, workspace.width - 32); height: Math.min(230, workspace.height - 32)
         title: qsTr("修改默认旁白"); standardButtons: Dialog.Ok | Dialog.Cancel
         contentItem: Label { text: qsTr("将使用“%1”，影响 %2 句继承句。局部音色保持不变；已有音频保留并标记失效，不自动生成或替换。").arg(defaultVoiceDialog.voiceName).arg(defaultVoiceDialog.affected); wrapMode: Text.Wrap; color: Theme.text; textFormat: Text.PlainText }
-        onAccepted: controller.bindVoiceVersion(versionId, "default", voiceName)
+        onAccepted: controller.bindVoiceVersion(versionId, "default", voiceName, schemeId, bindingId)
     }
     Dialog {
         id: cropDialog; anchors.centerIn: parent; modal: true; width: Math.min(550, workspace.width - 32); title: qsTr("已有人工裁切，请比较候选")

@@ -85,6 +85,48 @@ subcue_register_test(SubCueVoiceDocumentTests)
 qt_add_executable(SubCueTtsCapabilitiesTests cpp/test_tts_capabilities.cpp)
 target_link_libraries(SubCueTtsCapabilitiesTests PRIVATE SubCue::Core Qt6::Test)
 subcue_register_test(SubCueTtsCapabilitiesTests)
+qt_add_executable(SubCueTtsRuntimeTests cpp/test_tts_runtime.cpp)
+target_link_libraries(SubCueTtsRuntimeTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueTtsRuntimeTests TIMEOUT 30)
+qt_add_executable(SubCueVoicePackageTests cpp/test_voice_package.cpp)
+target_compile_definitions(SubCueVoicePackageTests PRIVATE SUBCUE_TEST_MEDIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_link_libraries(SubCueVoicePackageTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueVoicePackageTests)
+qt_add_executable(SubCueVoicePackageArchiveTests cpp/test_voice_package_archive.cpp)
+target_compile_definitions(SubCueVoicePackageArchiveTests PRIVATE SUBCUE_TEST_MEDIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_link_libraries(SubCueVoicePackageArchiveTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueVoicePackageArchiveTests)
+subcue_add_qml_test(SubCueVoiceCreationControllerTests cpp/test_voice_creation_controller.cpp)
+target_sources(SubCueVoiceCreationControllerTests PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/app/app_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/cloud_settings_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/application_context.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/project_session.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/tts_task_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_library_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_studio_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_audio_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/audio_preview_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/rough_cut_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/rough_cut_result_model.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/workspace_router.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_creation_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_package_controller.cpp
+)
+target_compile_definitions(SubCueVoiceCreationControllerTests PRIVATE SUBCUE_TEST_MEDIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/media")
+target_link_libraries(SubCueVoiceCreationControllerTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueVoiceCreationControllerTests ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+subcue_add_qml_test(SubCueVoicePackageRealTests cpp/test_voice_package_real.cpp)
+target_sources(SubCueVoicePackageRealTests PRIVATE ${CMAKE_SOURCE_DIR}/src/app/voice_creation_controller.cpp)
+target_link_libraries(SubCueVoicePackageRealTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueVoicePackageRealTests ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 900)
+subcue_add_qml_test(SubCueVoicePackageUiRealTests cpp/test_voice_package_ui_real.cpp)
+target_sources(SubCueVoicePackageUiRealTests PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/app/workspace_router.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_creation_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_package_controller.cpp)
+target_link_libraries(SubCueVoicePackageUiRealTests PRIVATE SubCue::Core Qt6::Test)
+subcue_register_test(SubCueVoicePackageUiRealTests ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 900)
 target_link_libraries(SubCueProjectStoreTests PRIVATE SubCue::Core Qt6::Test)
 subcue_register_test(SubCueProjectStoreTests)
 
@@ -228,6 +270,10 @@ target_sources(SubCueEditorIntegrationTests PRIVATE
     ${CMAKE_SOURCE_DIR}/src/app/rough_cut_result_model.h
     ${CMAKE_SOURCE_DIR}/src/app/workspace_router.cpp
     ${CMAKE_SOURCE_DIR}/src/app/workspace_router.h
+    ${CMAKE_SOURCE_DIR}/src/app/voice_package_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_package_controller.h
+    ${CMAKE_SOURCE_DIR}/src/app/voice_creation_controller.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/voice_creation_controller.h
 )
 if(WIN32)
     target_link_libraries(SubCueEditorIntegrationTests PRIVATE Psapi)

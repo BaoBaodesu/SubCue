@@ -23,6 +23,7 @@ private slots:
     void destroyedControllerDoesNotDeliverCallback();
     void previewDoesNotRetargetAfterRescan();
     void changedPreviewIsRejectedBeforeAnyDeletion();
+    void voiceCachesAreDisposableWithoutTouchingAssets();
 };
 
 namespace {
@@ -176,6 +177,37 @@ void StorageCleanerTests::destroyedControllerDoesNotDeliverCallback()
     delete controller;
     QTest::qWait(300);
     QVERIFY(true);
+}
+
+void StorageCleanerTests::voiceCachesAreDisposableWithoutTouchingAssets()
+{
+    QTemporaryDir dir;
+    const auto runtimeData = QDir(QDir::tempPath()).filePath(QStringLiteral("SubCue/voice-cache-%1").arg(QFileInfo(dir.path()).fileName()));
+    QVERIFY(QDir().mkpath(runtimeData));
+    const auto prompt = QDir(runtimeData).filePath(QStringLiteral("voice-runtime-cache/prompt-cache-v1/prompt.safetensors"));
+    const auto audition = QDir(runtimeData).filePath(QStringLiteral("voice-auditions/preview/take.wav"));
+    const auto reference = QDir(runtimeData).filePath(QStringLiteral("voices.sqlite.assets/reference.asset"));
+    const auto applied = QDir(runtimeData).filePath(QStringLiteral("voice-preview-cache/applied.wav"));
+    const auto backup = QDir(runtimeData).filePath(QStringLiteral("voice-migration-backups/voices.sqlite"));
+    writeFile(prompt, QByteArray(1024, 'p')); writeFile(audition, QByteArray(2048, 'a'));
+    writeFile(reference); writeFile(applied); writeFile(backup); writeFile(QDir(runtimeData).filePath(QStringLiteral("voices.sqlite")));
+    StorageCleaner cleaner({}, {}, {}, {}, runtimeData);
+    const auto preview = cleaner.scan();
+    QStringList ids;
+    for (const auto &target : preview) {
+        if (target.path != QDir::cleanPath(QFileInfo(prompt).absolutePath())
+            && target.path != QDir::cleanPath(QDir(runtimeData).filePath(QStringLiteral("voice-auditions")))) continue;
+        ids.append(target.id);
+    }
+    QCOMPARE(ids.size(), 2);
+    QVERIFY(!cleaner.isPathAllowed(QDir(runtimeData).filePath(QStringLiteral("voices.sqlite"))));
+    QVERIFY(!cleaner.isPathAllowed(QDir(runtimeData).filePath(QStringLiteral("voices.sqlite.assets"))));
+    QVERIFY(!cleaner.isPathAllowed(applied)); QVERIFY(!cleaner.isPathAllowed(backup));
+    QVERIFY(cleaner.remove(ids, preview).ok);
+    QVERIFY(!QFileInfo::exists(prompt)); QVERIFY(!QFileInfo::exists(audition));
+    QVERIFY(QFileInfo::exists(reference)); QVERIFY(QFileInfo::exists(applied));
+    QVERIFY(QFileInfo::exists(backup)); QVERIFY(QFileInfo::exists(QDir(runtimeData).filePath(QStringLiteral("voices.sqlite"))));
+    QDir(runtimeData).removeRecursively();
 }
 
 QTEST_GUILESS_MAIN(StorageCleanerTests)

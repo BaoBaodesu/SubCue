@@ -47,7 +47,8 @@ public:
     [[nodiscard]] static InferenceManager &instance();
     [[nodiscard]] Lease acquire();
     [[nodiscard]] std::optional<Lease> acquire(const std::atomic<bool> *cancel,
-        int timeoutMs, const QString &title = {}, const QString &batchId = {});
+        int timeoutMs, const QString &title = {}, const QString &batchId = {},
+        int priority = 1, const QString &residentId = {});
     [[nodiscard]] QVariantList tasks() const;
     [[nodiscard]] InferenceProcessResult run(
         const QString &program,
@@ -57,14 +58,17 @@ public:
         int timeoutMs = -1,
         const std::function<void(const QByteArray &)> &event = {},
         const QString &taskTitle = {}, bool gpuTask = true,
-        const std::function<bool()> &stopRequested = {});
+        const std::function<bool()> &stopRequested = {},
+        int priority = 1, const QString &residentId = {});
+    void registerResident(const QString &id, std::function<bool()> release);
+    void unregisterResident(const QString &id);
 
 signals:
     void queueChanged();
 
 private:
     void release();
-    struct Entry { quint64 ticket; QString id; QString title; };
+    struct Entry { quint64 ticket; QString id; QString title; int priority = 1; };
     mutable std::mutex mutex_;
     std::condition_variable available_;
     std::deque<Entry> queue_;
@@ -72,6 +76,8 @@ private:
     std::optional<Entry> active_;
     quint64 nextTicket_ = 0;
     int depth_ = 0;
+    QString residentId_;
+    std::function<bool()> residentRelease_;
 };
 
 } // namespace subcue

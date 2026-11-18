@@ -500,6 +500,11 @@ QJsonObject ProjectStore::voiceGenerationStates(const QJsonObject &document, QSt
         if (!segments.contains(id) || matched.contains(id)) continue;
         QJsonObject frozen{{QStringLiteral("spoken"), input.value(QStringLiteral("spokenText"))}, {QStringLiteral("manualSpoken"), true}};
         for (const auto &field : {QStringLiteral("voiceVersionId"), QStringLiteral("parameters"), QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("modelVersion"), QStringLiteral("language")}) frozen.insert(field, input.value(field));
+        if (!input.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()) {
+            frozen.insert(QStringLiteral("voicePackageId"), input.value(QStringLiteral("voicePackageId")));
+            frozen.insert(QStringLiteral("referenceSchemeId"), input.value(QStringLiteral("referenceSchemeId")));
+            frozen.insert(QStringLiteral("engineBindingId"), input.value(QStringLiteral("engineBindingId")));
+        }
         const auto key = VoiceDocument::inputKey(VoiceDocument::empty(), frozen);
         const bool current = key == VoiceDocument::inputKey(document, segments.value(id)) && input.value(QStringLiteral("inputVersion")) == segments.value(id).value(QStringLiteral("inputVersion"));
         const auto state = query.value(1).toString();
@@ -724,6 +729,35 @@ bool ProjectStore::importVoiceVersion(const QString &voiceId, const QString &ver
     if (!referencePath.isEmpty() && metadata.value(QStringLiteral("qualityState")).toString() == QStringLiteral("approved")
         && QByteArray::fromHex(metadata.value(QStringLiteral("quality")).toObject().value(QStringLiteral("sha256")).toString().toLatin1()) != referenceHash)
         return fail(error, QStringLiteral("审核结果与声音参考指纹不一致。"));
+    auto resolvedMetadata = metadata;
+    const auto package = metadata.value(QStringLiteral("voicePackage")).toObject();
+    if (!package.isEmpty()) {
+        if (metadata.value(QStringLiteral("voicePackageId")).toString() != voiceId
+            || metadata.value(QStringLiteral("voiceVersionId")).toString() != versionId)
+            return fail(error, QStringLiteral("声音包与版本的身份引用不一致。"));
+        auto schemes = package.value(QStringLiteral("schemes")).toArray();
+        bool defaultFound = metadata.value(QStringLiteral("referenceSchemeId")).toString().isEmpty();
+        for (int index = 0; index < schemes.size(); ++index) {
+            auto scheme = schemes[index].toObject();
+            if (scheme.value(QStringLiteral("id")).toString() == metadata.value(QStringLiteral("referenceSchemeId")).toString()) defaultFound = true;
+            auto asset = scheme.value(QStringLiteral("asset")).toObject();
+            const auto sourcePath = asset.value(QStringLiteral("path")).toString();
+            const auto sha = QByteArray::fromHex(asset.value(QStringLiteral("sha256")).toString().toLatin1());
+            if (!QFileInfo(sourcePath).isAbsolute() || sha.size() != 32)
+                return fail(error, QStringLiteral("参考方案缺少可恢复的原始资产路径或内容指纹。"));
+            const auto imported = importAsset(sourcePath, QStringLiteral("derived"), error, cancel, sha);
+            if (!imported) return false;
+            const auto storedPath = QFileInfo(path_).fileName() + QStringLiteral(".assets/") + asset.value(QStringLiteral("sha256")).toString() + QStringLiteral(".asset");
+            asset.insert(QStringLiteral("projectAssetId"), *imported);
+            asset.insert(QStringLiteral("referencePath"), resolveAudioPath(storedPath));
+            asset.remove(QStringLiteral("path"));
+            scheme.insert(QStringLiteral("asset"), asset);
+            schemes[index] = scheme;
+        }
+        if (!defaultFound) return fail(error, QStringLiteral("默认参考方案不属于当前声音版本。"));
+        resolvedMetadata.insert(QStringLiteral("voicePackage"), QJsonObject{{QStringLiteral("schemes"), schemes},
+            {QStringLiteral("bindings"), package.value(QStringLiteral("bindings")).toArray()}});
+    }
     if (!load(error)) return false;
     const auto assetId = referencePath.isEmpty() ? std::optional<QString>(QString())
         : importAsset(referencePath, QStringLiteral("reference"), error, cancel, referenceHash);
@@ -738,14 +772,14 @@ bool ProjectStore::importVoiceVersion(const QString &voiceId, const QString &ver
     if (!query.exec()) { connection.db.rollback(); return fail(error, query.lastError().text()); }
     if (query.next()) {
         const bool same = query.value(0).toString() == voiceId && query.value(1).toString() == *assetId
-            && QJsonDocument::fromJson(query.value(2).toByteArray()).object() == metadata;
+            && QJsonDocument::fromJson(query.value(2).toByteArray()).object() == resolvedMetadata;
         connection.db.rollback();
         return same || fail(error, QStringLiteral("声音版本不可覆盖，请创建新的版本 UUID。"));
     }
     if (cancel && cancel->load()) { connection.db.rollback(); return fail(error, QStringLiteral("声音复制已取消。")); }
     query.prepare(QStringLiteral("INSERT INTO voice_versions VALUES(?,?,?,?)"));
     query.addBindValue(versionId); query.addBindValue(voiceId); query.addBindValue(assetId->isEmpty() ? QVariant() : QVariant(*assetId));
-    query.addBindValue(QJsonDocument(metadata).toJson(QJsonDocument::Compact));
+    query.addBindValue(QJsonDocument(resolvedMetadata).toJson(QJsonDocument::Compact));
     if (!query.exec()) { connection.db.rollback(); return fail(error, query.lastError().text()); }
     return connection.db.commit() || fail(error, connection.db.lastError().text());
 }

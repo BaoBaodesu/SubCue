@@ -98,7 +98,8 @@ public:
     Q_INVOKABLE void applyPreview();
     Q_INVOKABLE void discardPreview();
     Q_INVOKABLE void setArrangement(double gain, int pauseMs, const QString &startSample, const QString &endSample);
-    Q_INVOKABLE void bindVoiceVersion(const QString &versionId, const QString &scope = QStringLiteral("selected"), const QString &displayName = {});
+    Q_INVOKABLE void bindVoiceVersion(const QString &versionId, const QString &scope = QStringLiteral("selected"),
+        const QString &displayName = {}, const QString &schemeId = {}, const QString &bindingId = {});
     Q_INVOKABLE void restoreDefaultVoice();
     Q_INVOKABLE int inheritedVoiceCount() const;
     Q_INVOKABLE QVariantList replacementRules() const;

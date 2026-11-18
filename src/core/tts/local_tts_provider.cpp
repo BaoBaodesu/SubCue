@@ -1,4 +1,5 @@
 #include "tts/local_tts_provider.h"
+#include "tts/local_tts_runtime.h"
 #include "inference/inference_manager.h"
 #include "common/file_path_guard.h"
 #include <QtCore/QFileInfo>
@@ -9,8 +10,10 @@
 #include <utility>
 
 namespace subcue {
-LocalTtsProvider::LocalTtsProvider(Kind kind, QString python, QString worker, QString modelDirectory)
-    : kind_(kind), python_(std::move(python)), worker_(std::move(worker)), modelDirectory_(std::move(modelDirectory)) {}
+LocalTtsProvider::LocalTtsProvider(Kind kind, QString python, QString worker, QString modelDirectory,
+    std::shared_ptr<LocalTtsRuntime> runtime)
+    : kind_(kind), python_(std::move(python)), worker_(std::move(worker)), modelDirectory_(std::move(modelDirectory)),
+      runtime_(std::move(runtime)) {}
 
 TtsCapabilities LocalTtsProvider::capabilities() const
 {
@@ -53,11 +56,11 @@ TtsBatchReport LocalTtsProvider::generate(const QVector<TtsJob> &jobs, const QSt
     QHash<QString, const TtsJob *> inputs;
     QJsonArray requests;
     for (const auto &job : jobs) {
-        if (QUuid(job.id).isNull() || QUuid(job.id).toString(QUuid::WithoutBraces) != job.id || inputs.contains(job.id)
-            || !job.input.validate(capabilities(), &report.error)) {
-            if (report.error.isEmpty()) report.error = QStringLiteral("任务 UUID 无效或重复。");
+        if (QUuid(job.id).isNull() || QUuid(job.id).toString(QUuid::WithoutBraces) != job.id || inputs.contains(job.id)) {
+            report.error = QStringLiteral("任务 UUID 无效或重复：%1").arg(job.id);
             return report;
         }
+        if (!job.input.validate(capabilities(), &report.error)) return report;
         if (!mock && (!QFileInfo(job.referencePath).isFile() || !QFileInfo(job.referencePath).isAbsolute())) {
             report.error = QStringLiteral("参考资产未解析为本地文件。"); return report;
         }
@@ -80,8 +83,7 @@ TtsBatchReport LocalTtsProvider::generate(const QVector<TtsJob> &jobs, const QSt
     QSet<QString> terminal;
     QSet<QString> started;
     bool finished = false;
-    const auto process = InferenceManager::instance().run(python_, {QStringLiteral("-B"), worker_}, payload, cancel,
-        timeoutMs, [&](const QByteArray &line) {
+    const auto onEvent = [&](const QByteArray &line) {
             if (!report.error.isEmpty() || (cancel && cancel->load())) return;
             QJsonParseError parseError;
             const auto document = QJsonDocument::fromJson(line, &parseError);
@@ -146,8 +148,13 @@ TtsBatchReport LocalTtsProvider::generate(const QVector<TtsJob> &jobs, const QSt
                 try { onResult(result); }
                 catch (...) { report.error = QStringLiteral("结果提交回调失败，已生成文件仍保留在输出目录。"); }
             }
-        }, mock ? QStringLiteral("Mock 配音批次（测试）") : QStringLiteral("Qwen 本地配音批次"), true,
-        [&report] { return !report.error.isEmpty(); });
+    };
+    const auto stop = [&report] { return !report.error.isEmpty(); };
+    const auto process = runtime_ && kind_ == Kind::QwenBase
+        ? runtime_->run(python_, worker_, payload, cancel, onEvent, jobs.first().priority, stop)
+        : InferenceManager::instance().run(python_, {QStringLiteral("-B"), worker_}, payload, cancel,
+            timeoutMs, onEvent, mock ? QStringLiteral("Mock 配音批次（测试）") : QStringLiteral("Qwen 本地配音批次"),
+            true, stop, jobs.first().priority);
     report.canceled = cancel && cancel->load() && !finished;
     if (report.error.isEmpty() && !report.canceled && (!process.started || process.timedOut || process.exitCode != 0))
         report.error = process.timedOut ? QStringLiteral("TTS Worker 超时。") : QStringLiteral("TTS Worker 未启动或异常退出：%1").arg(QString::fromUtf8(process.standardError).right(4000));

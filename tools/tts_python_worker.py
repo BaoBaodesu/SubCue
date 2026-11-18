@@ -160,7 +160,166 @@ def mock_audio(path, simulation):
     return {'sampleRate': rate, 'channels': 1, 'sampleCount': count}
 
 
-def batch(request):
+def prompt_cache_key(job, model_version):
+    identity = {'format': 'subcue-qwen-prompt-v1', 'modelVersion': model_version,
+                'referenceSha256': job['referenceSha256'], 'referenceText': job['referenceText'],
+                'referenceLanguage': job.get('referenceLanguage', 'Chinese'),
+                'processing': {'inputDtype': 'float32', 'xVectorOnly': False, 'icl': True}}
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def prompt_tensor(value):
+    import numpy as np
+    tensor = value.detach().cpu().contiguous()
+    if str(tensor.dtype) == 'torch.bfloat16':
+        tensor = tensor.float()
+    array = tensor.numpy()
+    if not array.size or not np.isfinite(array).all():
+        raise ValueError('Qwen 参考特征为空或含非有限值。')
+    return array
+
+
+def save_cached_prompt(session, key, job, items):
+    root = session['diskCache']
+    tensors_path = root / (key + '.safetensors')
+    metadata_path = root / (key + '.json')
+    try:
+        if len(items) != 1 or items[0].x_vector_only_mode or not items[0].icl_mode:
+            return False
+        root.mkdir(parents=True, exist_ok=True)
+        item = items[0]
+        arrays = {'ref_code': prompt_tensor(item.ref_code), 'ref_spk_embedding': prompt_tensor(item.ref_spk_embedding)}
+        if arrays['ref_code'].ndim not in (1, 2) or arrays['ref_spk_embedding'].ndim != 1:
+            raise ValueError('Qwen 参考特征形状不受支持。')
+        from safetensors.numpy import save_file
+        descriptor, temporary = tempfile.mkstemp(prefix='.prompt-', suffix='.safetensors', dir=root)
+        os.close(descriptor)
+        try:
+            save_file(arrays, temporary)
+            if os.path.getsize(temporary) > 64 * 1024 * 1024:
+                raise ValueError('Qwen 参考特征缓存超过 64 MiB。')
+            os.replace(temporary, tensors_path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        metadata = {'format': 'subcue-qwen-prompt-v1', 'key': key,
+                    'modelVersion': session['checked']['modelVersion'],
+                    'referenceSha256': job['referenceSha256'],
+                    'referenceText': item.ref_text, 'xVectorOnlyMode': False, 'iclMode': True,
+                    'tensorSha256': digest(tensors_path)}
+        descriptor, temporary = tempfile.mkstemp(prefix='.prompt-', suffix='.json', dir=root)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            json.dump(metadata, output, ensure_ascii=False, allow_nan=False)
+            output.flush()
+            os.fsync(descriptor)
+        os.replace(temporary, metadata_path)
+        entries = sorted(root.glob('*.safetensors'), key=lambda path: path.stat().st_mtime)
+        total = sum(path.stat().st_size for path in entries)
+        for path in entries:
+            if total <= 512 * 1024 * 1024:
+                break
+            size = path.stat().st_size
+            path.unlink(missing_ok=True)
+            path.with_suffix('.json').unlink(missing_ok=True)
+            total -= size
+        return True
+    except Exception:
+        if 'temporary' in locals() and os.path.exists(temporary):
+            os.unlink(temporary)
+        return False
+
+
+def load_cached_prompt(session, job):
+    key = prompt_cache_key(job, session['checked']['modelVersion'])
+    root = session['diskCache']
+    tensors_path = root / (key + '.safetensors')
+    metadata_path = root / (key + '.json')
+    if not tensors_path.is_file() or not metadata_path.is_file():
+        return None
+    try:
+        if (tensors_path.is_symlink() or metadata_path.is_symlink()
+                or metadata_path.stat().st_size > 64 * 1024 or tensors_path.stat().st_size > 64 * 1024 * 1024):
+            raise ValueError('Qwen 缓存路径或大小无效。')
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+        if (metadata.get('format') != 'subcue-qwen-prompt-v1' or metadata.get('key') != key
+                or metadata.get('modelVersion') != session['checked']['modelVersion']
+                or metadata.get('referenceSha256') != job['referenceSha256']
+                or metadata.get('referenceText') != job['referenceText']
+                or metadata.get('xVectorOnlyMode') is not False or metadata.get('iclMode') is not True
+                or metadata.get('tensorSha256') != digest(tensors_path)):
+            raise ValueError('Qwen 缓存身份或完整性不匹配。')
+        from safetensors.numpy import load_file
+        import numpy as np
+        arrays = load_file(str(tensors_path))
+        if set(arrays) != {'ref_code', 'ref_spk_embedding'}:
+            raise ValueError('Qwen 缓存字段不匹配。')
+        for array in arrays.values():
+            if not array.size or not np.isfinite(array).all():
+                raise ValueError('Qwen 缓存张量无效。')
+        if arrays['ref_code'].ndim not in (1, 2) or arrays['ref_spk_embedding'].ndim != 1:
+            raise ValueError('Qwen 缓存张量形状无效。')
+        import torch
+        prompt_type = session.get('promptType')
+        if prompt_type is None:
+            from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem
+            prompt_type = VoiceClonePromptItem
+            session['promptType'] = prompt_type
+        device = session['model'].model.device
+        item = prompt_type(ref_code=torch.from_numpy(arrays['ref_code'].copy()).to(device),
+            ref_spk_embedding=torch.from_numpy(arrays['ref_spk_embedding'].copy()).to(device),
+            x_vector_only_mode=False, icl_mode=True, ref_text=job['referenceText'])
+        metadata_path.touch()
+        tensors_path.touch()
+        return [item]
+    except Exception:
+        metadata_path.unlink(missing_ok=True)
+        tensors_path.unlink(missing_ok=True)
+        return None
+
+
+def load_qwen(model_directory, cache_directory):
+    checked = preflight(model_directory)
+    cache = Path(cache_directory)
+    if not cache.is_absolute() or not cache.is_dir():
+        raise ValueError('长驻缓存目录必须由主程序预先创建。')
+    disk_cache = cache / 'prompt-cache-v1'
+    disk_cache.mkdir(exist_ok=True)
+    cache = cache / '.worker-cache'
+    cache.mkdir(exist_ok=True)
+    os.environ['NUMBA_CACHE_DIR'] = str(cache)
+    os.environ['HF_HOME'] = str(cache / 'hf')
+    os.environ['CUDA_CACHE_PATH'] = str(cache / 'cuda')
+    with contextlib.redirect_stdout(sys.stderr):
+        import torch
+        from qwen_tts import Qwen3TTSModel
+        if not torch.cuda.is_available():
+            raise RuntimeError('CUDA 不可用，不自动切换引擎。')
+        model = Qwen3TTSModel.from_pretrained(model_directory, device_map='cuda:0',
+            dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+            attn_implementation='sdpa', local_files_only=True)
+        model.model.speech_tokenizer.model.float()
+        torch.cuda.reset_peak_memory_stats()
+    checked['weightsLoaded'] = True
+    return {'model': model, 'checked': checked, 'prompts': {}, 'id': uuid.uuid4().hex,
+            'healthy': True, 'cacheHits': 0, 'cacheMisses': 0, 'loadCount': 1,
+            'diskCache': disk_cache, 'promptType': None,
+            'memoryCacheHits': 0, 'diskCacheHits': 0}
+
+
+def release_qwen(session):
+    if not session:
+        return
+    session['prompts'].clear()
+    session['model'] = None
+    session['promptType'] = None
+    session['healthy'] = False
+    gc.collect()
+    torch = sys.modules.get('torch')
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def batch(request, session=None):
     if request.get('provider') in ('index-local', 'gpt-local'):
         from tts_external_engines import batch as external_batch
         external_batch(request)
@@ -174,29 +333,23 @@ def batch(request):
         raise ValueError('输出目录必须由主程序预先创建。')
     model = None
     prompts = {}
+    owns_session = False
     try:
         if not mock:
-            checked = preflight(request['modelDirectory'])
+            if session is None:
+                session = load_qwen(request['modelDirectory'], root)
+                owns_session = True
+            if not session.get('healthy'):
+                raise RuntimeError('Qwen 会话已失效，请重新启动。')
+            checked = session['checked']
+            model = session['model']
+            prompts = session['prompts']
             if any(job.get('modelVersion') != checked['modelVersion'] for job in request['jobs']):
                 raise ValueError('模型或运行环境版本已变化，请重新预检并确认生成输入。')
-            cache = root / '.worker-cache'
-            cache.mkdir(exist_ok=True)
-            os.environ['NUMBA_CACHE_DIR'] = str(cache)
-            os.environ['HF_HOME'] = str(cache / 'hf')
-            os.environ['CUDA_CACHE_PATH'] = str(cache / 'cuda')
             with contextlib.redirect_stdout(sys.stderr):
                 import torch
                 import numpy as np
                 import soundfile as sf
-                from qwen_tts import Qwen3TTSModel
-                if not torch.cuda.is_available():
-                    raise RuntimeError('CUDA 不可用，不自动切换引擎。')
-                model = Qwen3TTSModel.from_pretrained(request['modelDirectory'], device_map='cuda:0',
-                    dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
-                    attn_implementation='sdpa', local_files_only=True)
-                # 声学编码／解码保留浮点精度，避免最终波形被 BF16 量化；主合成模型仍使用半精度。
-                model.model.speech_tokenizer.model.float()
-                torch.cuda.reset_peak_memory_stats()
         for job in request['jobs']:
             started = time.monotonic()
             emit({'type': 'job_started', 'jobId': job['jobId'], 'inputHash': job['inputHash'], 'mock': mock})
@@ -212,14 +365,32 @@ def batch(request):
                     writer = lambda path: mock_audio(path, simulation)
                 else:
                     with contextlib.redirect_stdout(sys.stderr):
-                        key = (job['referenceSha256'], job['referenceText'], job.get('referenceLanguage', 'Chinese'))
-                        if key not in prompts:
-                            if len(prompts) >= 4:
-                                del prompts[next(iter(prompts))]
+                        key = prompt_cache_key(job, checked['modelVersion'])
+                        memory_hit = key in prompts
+                        cache_hit = memory_hit
+                        if memory_hit:
+                            session['memoryCacheHits'] += 1
+                            cache_source = 'memory'
+                        elif len(prompts) >= 4:
+                            del prompts[next(iter(prompts))]
+                        if not cache_hit:
+                            cached = load_cached_prompt(session, job)
+                            if cached is not None:
+                                prompts[key] = cached
+                                cache_hit = True
+                                cache_source = 'disk'
+                                session['diskCacheHits'] += 1
+                        if cache_hit:
+                            session['cacheHits'] += 1
+                        else:
+                            session['cacheMisses'] += 1
+                            cache_source = 'computed'
                             reference, reference_rate = sf.read(job['referencePath'], dtype='float32')
                             if reference.ndim != 1 or not np.isfinite(reference).all():
                                 raise ValueError('项目参考必须为可解码的有限单声道音频。')
                             prompts[key] = model.create_voice_clone_prompt(ref_audio=(reference, reference_rate), ref_text=job['referenceText'])
+                            session['promptType'] = type(prompts[key][0])
+                            save_cached_prompt(session, key, job, prompts[key])
                             del reference
                         if 'seed' in job.get('parameters', {}):
                             torch.manual_seed(job['parameters']['seed'])
@@ -242,25 +413,66 @@ def batch(request):
                           'device': torch.cuda.get_device_name(0), 'dtype': str(model.model.dtype),
                           'tokenizerDtype': str(model.model.speech_tokenizer.model.dtype), 'inferenceProfile': checked['inferenceProfile'],
                           'attention': 'sdpa', 'peakAllocatedBytes': torch.cuda.max_memory_allocated(),
-                          'peakReservedBytes': torch.cuda.max_memory_reserved(), 'cloneConditionsCached': len(prompts)},
+                          'peakReservedBytes': torch.cuda.max_memory_reserved(), 'cloneConditionsCached': len(prompts),
+                          'runtimeSessionId': session['id'], 'runtimeLoadCount': session['loadCount'],
+                          'promptCacheHit': cache_hit, 'promptCacheHits': session['cacheHits'],
+                          'promptCacheMisses': session['cacheMisses'], 'promptCacheSource': cache_source,
+                          'promptMemoryCacheHits': session['memoryCacheHits'], 'promptDiskCacheHits': session['diskCacheHits'],
+                          'promptCacheKey': key},
                       'usage': {'state': 'unknown'}})
             except Exception as error:
                 emit({'type': 'error', 'jobId': job['jobId'], 'mock': mock,
                       'code': 'oom' if 'out of memory' in str(error).lower() else 'generation_failed', 'message': str(error), 'traceback': traceback.format_exc()})
                 if not mock:
+                    session['healthy'] = False
                     # 真实引擎异常后停止批次，不继续使用可能损坏或显存不足的模型。
                     break
             finally:
                 if not mock:
                     writer = audio = samples = reference = None
     finally:
-        if not mock:
+        if owns_session:
             prompts.clear()
             model = None
+            release_qwen(session)
+        elif session is None:
+            model = None
             gc.collect()
-            if 'torch' in locals():
+            torch = sys.modules.get('torch')
+            if torch is not None and torch.cuda.is_available():
                 torch.cuda.empty_cache()
+        model = None
     emit({'type': 'batch_finished', 'mock': mock})
+
+
+def persistent(request):
+    if request.get('provider') != 'qwen-local':
+        raise ValueError('长驻模式第一轮仅支持 Qwen Base。')
+    session = load_qwen(request['modelDirectory'], request['outputDirectory'])
+    emit({'type': 'open', **session['checked'], 'runtimeSessionId': session['id'],
+          'runtimeLoadCount': session['loadCount']})
+    while True:
+        line = sys.stdin.buffer.readline(2 * 1024 * 1024 + 1)
+        if not line:
+            release_qwen(session)
+            return 0
+        if len(line) > 2 * 1024 * 1024:
+            raise ValueError('批次请求超过 2MiB。')
+        current = json.loads(line)
+        action = current.get('action')
+        if action == 'batch':
+            batch(current, session)
+            if not session.get('healthy'):
+                return 1
+        elif action == 'unload':
+            release_qwen(session)
+            session = None
+            emit({'type': 'unloaded'})
+        elif action == 'shutdown':
+            release_qwen(session)
+            return 0
+        else:
+            raise ValueError('长驻 Worker 仅接受 batch/unload/shutdown。')
 
 
 def main():
@@ -269,6 +481,8 @@ def main():
         if len(line) > 2 * 1024 * 1024:
             raise ValueError('批次请求超过 2MiB。')
         request = json.loads(line)
+        if request.get('action') == 'open':
+            return persistent(request)
         if request.get('action') == 'check':
             external = request.get('provider') in ('index-local', 'gpt-local')
             if external:

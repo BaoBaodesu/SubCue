@@ -54,6 +54,9 @@ struct TtsRequest {
     QString model;
     QString modelVersion;
     QString voiceVersionId;
+    QString voicePackageId;
+    QString referenceSchemeId;
+    QString engineBindingId;
     QString referenceAssetId;
     QByteArray referenceSha256;
     QString referenceText;
@@ -73,6 +76,12 @@ struct TtsRequest {
             {QStringLiteral("region"), region}, {QStringLiteral("parameters"), effectiveParameters}};
         // 旧任务默认中文，保持已有 v1 指纹；其它参考语言必须进入不可变输入。
         if (!referenceAssetId.isEmpty() && referenceLanguage != QStringLiteral("Chinese")) result.insert(QStringLiteral("referenceLanguage"), referenceLanguage);
+        if (!voicePackageId.isEmpty() || !referenceSchemeId.isEmpty() || !engineBindingId.isEmpty()) {
+            result.insert(QStringLiteral("hashVersion"), 2);
+            result.insert(QStringLiteral("voicePackageId"), voicePackageId);
+            result.insert(QStringLiteral("referenceSchemeId"), referenceSchemeId);
+            result.insert(QStringLiteral("engineBindingId"), engineBindingId);
+        }
         return result;
     }
 
@@ -104,6 +113,9 @@ struct TtsRequest {
         if (QUuid(projectId).isNull() || QUuid(segmentId).isNull() || QUuid(voiceVersionId).isNull()
             || projectGeneration == 0 || inputVersion < 0 || spokenText.trimmed().isEmpty())
             return reject(QStringLiteral("生成输入缺少有效工程、片段、声音版本或朗读文本。"));
+        if ((!voicePackageId.isEmpty() || !referenceSchemeId.isEmpty() || !engineBindingId.isEmpty())
+            && (QUuid(voicePackageId).isNull() || QUuid(referenceSchemeId).isNull() || QUuid(engineBindingId).isNull()))
+            return reject(QStringLiteral("声音包、参考方案或引擎绑定引用无效。"));
         if (provider != capabilities.provider || model != capabilities.model || modelVersion.isEmpty()
             || !capabilities.languages.contains(language))
             return reject(QStringLiteral("Provider、实际模型或目标语言不匹配。"));
@@ -144,8 +156,15 @@ struct TtsRequest {
             if (error) *error = message;
             return {};
         };
-        if (data.value(QStringLiteral("hashVersion")).toInt(-1) != 1 || !data.value(QStringLiteral("parameters")).isObject())
-            return reject(QStringLiteral("任务没有可恢复的 TTS v1 输入，请重新生成新任务。"));
+        const auto hashVersion = data.value(QStringLiteral("hashVersion")).toInt(-1);
+        if ((hashVersion != 1 && hashVersion != 2) || !data.value(QStringLiteral("parameters")).isObject())
+            return reject(QStringLiteral("任务没有可恢复的 TTS 输入，请重新生成新任务。"));
+        if (hashVersion == 2) {
+            for (const auto &key : {QStringLiteral("voicePackageId"), QStringLiteral("referenceSchemeId"), QStringLiteral("engineBindingId")}) {
+                if (!data.value(key).isString() || QUuid(data.value(key).toString()).isNull())
+                    return reject(QStringLiteral("声音包任务引用缺失或无效。"));
+            }
+        }
         for (const auto &key : {"projectId", "projectGeneration", "segmentId", "inputVersion", "spokenText", "language",
             "provider", "model", "modelVersion", "voiceVersionId", "referenceAssetId", "referenceSha256",
             "referenceText", "providerVoiceId", "region", "inputHash"}) {
@@ -167,6 +186,11 @@ struct TtsRequest {
         result.model = data.value(QStringLiteral("model")).toString();
         result.modelVersion = data.value(QStringLiteral("modelVersion")).toString();
         result.voiceVersionId = data.value(QStringLiteral("voiceVersionId")).toString();
+        if (hashVersion == 2) {
+            result.voicePackageId = data.value(QStringLiteral("voicePackageId")).toString();
+            result.referenceSchemeId = data.value(QStringLiteral("referenceSchemeId")).toString();
+            result.engineBindingId = data.value(QStringLiteral("engineBindingId")).toString();
+        }
         result.referenceAssetId = data.value(QStringLiteral("referenceAssetId")).toString();
         const auto referenceHash = data.value(QStringLiteral("referenceSha256")).toString();
         result.referenceSha256 = QByteArray::fromHex(referenceHash.toLatin1());

@@ -10,6 +10,7 @@ Dialog {
 
     property var activePage: null
     property bool advancedDetails: false
+    property bool cloudOnly: false
 
     property var controller
     property bool transcriptRequired: true
@@ -23,13 +24,18 @@ Dialog {
     height: Math.min(820, parent ? parent.height - 32 : 820)
     standardButtons: Dialog.Close
     footer: DialogButtonBox { visible: !dialog.activePage; standardButtons: Dialog.Close; onRejected: dialog.close() }
-    onOpened: if (controller) controller.refresh(controller.selectedProfile)
+    onOpened: {
+        if (cloudOnly) typeTabs.currentIndex = 1
+        if (controller) controller.refresh(controller.selectedProfile)
+    }
     Connections {
         target: controller
         function onAuditionRequested(path, sha256) { if (dialog.visible && preview) preview.play(path, sha256) }
+        function onAuditionResetRequested() { if (preview && (preview.loading || preview.playing || preview.paused)) preview.stop() }
         function onVoiceSelected(versionId, name) { if (dialog.visible) { typeTabs.currentIndex = 1; dialog.activePage = null } }
     }
-    function openAdd() { open(); addVoicePage.open() }
+    function openCloud() { cloudOnly = true; typeTabs.currentIndex = 1; open() }
+    function openAdd() { if (cloudOnly) openCloud(); else { open(); addVoicePage.open() } }
     Shortcut {
         sequence: "Space"
         enabled: dialog.visible && preview && (preview.playing || preview.paused)
@@ -61,7 +67,7 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             Label { text: qsTr("我的音色"); font.bold: true; color: Theme.text; Layout.fillWidth: true }
-            PrimaryButton { objectName: "addVoiceButton"; text: qsTr("+ 添加音色"); enabled: controller && !controller.busy; onClicked: addVoicePage.open() }
+            PrimaryButton { objectName: "addVoiceButton"; visible: !dialog.cloudOnly; text: qsTr("+ 添加音色"); enabled: controller && !controller.busy; onClicked: addVoicePage.open() }
             SubButton { text: qsTr("详情"); checkable: true; checked: dialog.advancedDetails; onToggled: dialog.advancedDetails = checked }
         }
         Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText; text: qsTr("选择音色，试听并确认后用于文稿。参考素材和历史版本在详情中管理。") }
@@ -107,7 +113,7 @@ Dialog {
                 TabBar {
                     id: typeTabs
                     Layout.fillWidth: true
-                    TabButton { text: qsTr("本地参考"); background: Rectangle { color: parent.checked ? Theme.selection : Theme.panel; border.color: parent.checked ? Theme.accent : Theme.border } }
+                    TabButton { visible: !dialog.cloudOnly; text: qsTr("本地参考"); background: Rectangle { color: parent.checked ? Theme.selection : Theme.panel; border.color: parent.checked ? Theme.accent : Theme.border } }
                     TabButton { text: qsTr("通义云音色"); background: Rectangle { color: parent.checked ? Theme.selection : Theme.panel; border.color: parent.checked ? Theme.accent : Theme.border } }
                 }
                 ColumnLayout {

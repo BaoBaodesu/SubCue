@@ -7,6 +7,8 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <tuple>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThreadPool>
 
@@ -110,6 +112,8 @@ signals:
     void changed();
     void operationFinished(bool success);
     void auditionRequested(const QString &path, const QString &sha256);
+    // 即将释放试听占用的临时目录；接收方须先停止播放再返回，否则 Windows 上删除被占用文件会失败。
+    void auditionResetRequested();
     void voiceSelected(const QString &versionId, const QString &name);
 private:
     void confirmCloudVoiceMutation(const QString &voiceId, bool accepted, bool update);
@@ -152,5 +156,6 @@ private:
     bool includeArchived_ = false;
     int profileOffset_ = 0;
     int versionOffset_ = 0;
+    std::optional<std::tuple<QString, bool, int, int>> pendingRefresh_;
 };
 }

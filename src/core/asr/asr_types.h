@@ -47,6 +47,7 @@ struct AsrRequest final {
     const std::atomic<bool> *cancel = nullptr;
     std::function<void(int current, int total)> progress;
     bool offlineOnly = false;
+    QString language = QStringLiteral("Chinese");
 };
 
 using AsrResult = std::variant<Transcript, AppError>;

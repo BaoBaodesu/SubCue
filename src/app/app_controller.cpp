@@ -2114,6 +2114,7 @@ void AppController::requestStorageTargets()
     QPointer<AppController> self(this);
     const QJsonObject settings = context_->settings;
     auto protectedPaths = context_->projectSession ? context_->projectSession->inputPaths() : QStringList{};
+    const auto runtimeData = QFileInfo(context_->settingsManager.path()).absolutePath();
     protectedPaths.append(projectPath_);
     protectedPaths.append(context_->settingsManager.path());
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("connections.sqlite")));
@@ -2122,12 +2123,12 @@ void AppController::requestStorageTargets()
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-enrollment.json")));
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-enrollment-history")));
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-revisions")));
-    backgroundTasks_.start([self, settings, protectedPaths, cancel = &backgroundCancel_] {
+    backgroundTasks_.start([self, settings, protectedPaths, runtimeData, cancel = &backgroundCancel_] {
         if (!self || cancel->load(std::memory_order_acquire)) return;
         StorageCleaner cleaner(
             QString::fromUtf8(SUBCUE_PROJECT_ROOT),
             ModelLocator::root(settings),
-            QCoreApplication::applicationDirPath(), protectedPaths);
+            QCoreApplication::applicationDirPath(), protectedPaths, runtimeData);
         const QVector<StorageTarget> scanned = cleaner.scan();
         QVariantList targets;
         targets.reserve(scanned.size());
@@ -2152,7 +2153,8 @@ void AppController::requestStorageTargets()
 void AppController::cleanupStorage(const QStringList &ids)
 {
     if (shuttingDown_) return;
-    if (busy_ || (context_->projectSession && context_->projectSession->storageTasksRunning())) {
+    if (busy_ || context_->backgroundTasksRunning()
+        || (context_->projectSession && context_->projectSession->storageTasksRunning())) {
         emit storageCleanupFinished(QVariantMap{{QStringLiteral("success"), false}, {QStringLiteral("bytesRemoved"), 0},
             {QStringLiteral("error"), QStringLiteral("后台任务正在使用存储，请等待任务完成后重新预览清理。")}, {QStringLiteral("removed"), QStringList{}}});
         return;
@@ -2161,6 +2163,7 @@ void AppController::cleanupStorage(const QStringList &ids)
     const QJsonObject settings = context_->settings;
     const auto preview = std::exchange(storagePreview_, {});
     auto protectedPaths = context_->projectSession ? context_->projectSession->inputPaths() : QStringList{};
+    const auto runtimeData = QFileInfo(context_->settingsManager.path()).absolutePath();
     protectedPaths.append(projectPath_);
     protectedPaths.append(context_->settingsManager.path());
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("connections.sqlite")));
@@ -2169,7 +2172,7 @@ void AppController::cleanupStorage(const QStringList &ids)
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-enrollment.json")));
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-enrollment-history")));
     protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-revisions")));
-    backgroundTasks_.start([self, settings, ids, preview, protectedPaths, cancel = &backgroundCancel_] {
+    backgroundTasks_.start([self, settings, ids, preview, protectedPaths, runtimeData, cancel = &backgroundCancel_] {
         StorageCleanupResult result;
         result.ok = false;
         result.error = QStringLiteral("任务已取消");
@@ -2177,7 +2180,7 @@ void AppController::cleanupStorage(const QStringList &ids)
             StorageCleaner cleaner(
                 QString::fromUtf8(SUBCUE_PROJECT_ROOT),
                 ModelLocator::root(settings),
-                QCoreApplication::applicationDirPath(), protectedPaths);
+                QCoreApplication::applicationDirPath(), protectedPaths, runtimeData);
             result = cleaner.remove(ids, preview, cancel);
         }
         if (!self) return;

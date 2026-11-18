@@ -158,6 +158,24 @@ void PackagingTests::packageLayoutContainsRuntime()
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("avutil-61.dll"))));
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("swresample-7.dll"))));
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("swscale-10.dll"))));
+    for (const QString &library : {QStringLiteral("minizip-ng"), QStringLiteral("zlib"),
+            QStringLiteral("bzip2"), QStringLiteral("liblzma"), QStringLiteral("zstd")}) {
+        QVERIFY2(QFileInfo::exists(packageFile(QStringLiteral("licenses/%1/copyright").arg(library))),
+            qPrintable(library));
+    }
+    const QStringList archiveRuntime = {
+#ifdef _DEBUG
+        QStringLiteral("zd.dll"), QStringLiteral("bz2d.dll"),
+#else
+        QStringLiteral("z.dll"), QStringLiteral("bz2.dll"),
+#endif
+        QStringLiteral("liblzma.dll"), QStringLiteral("zstd.dll"),
+    };
+    for (const QString &dll : archiveRuntime) {
+        QVERIFY2(QFileInfo::exists(packageFile(dll)), qPrintable(dll));
+        QVERIFY2(readPackageText(QStringLiteral("package-manifest.txt")).contains(dll + QLatin1Char('\n')),
+            qPrintable(QStringLiteral("package manifest is missing %1").arg(dll)));
+    }
 #ifdef SUBCUE_PACKAGE_HAS_CUDA
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("cublas64_13.dll"))));
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("cublasLt64_13.dll"))));
@@ -253,6 +271,15 @@ void PackagingTests::packageShipsThirdPartyLicenses()
     QVERIFY(!QFileInfo::exists(packageFile(QStringLiteral("licenses/whisper.cpp/LICENSE"))));
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("licenses/FFmpeg/copyright"))));
     QVERIFY(QFileInfo::exists(packageFile(QStringLiteral("licenses/third-party-licenses.md"))));
+    for (const QString &library : {QStringLiteral("minizip-ng"), QStringLiteral("zlib"),
+            QStringLiteral("bzip2"), QStringLiteral("liblzma"), QStringLiteral("zstd")}) {
+        const QString file = library == QLatin1String("liblzma")
+            ? QStringLiteral("licenses/liblzma/COPYING.0BSD")
+            : QStringLiteral("licenses/%1/copyright").arg(library);
+        const QString license = readPackageText(file);
+        QVERIFY2(license.contains(QStringLiteral("permission"), Qt::CaseInsensitive), qPrintable(file));
+    }
+    QVERIFY(notice.contains(QStringLiteral("minizip-ng")));
 }
 
 void PackagingTests::aboutWindowDocumentsFfmpegLgpl()

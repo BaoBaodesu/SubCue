@@ -24,7 +24,15 @@ This program dynamically links FFmpeg libraries under LGPLv2.1:
 The DLLs keep their upstream names (for example avcodec-63.dll). This package
 does not include avdevice, FFmpeg command-line programs, GPL/nonfree codecs,
 x264, or x265. Corresponding source and the vcpkg port patches are described
-in licenses/FFmpeg/copyright. The locked vcpkg port is ffmpeg 9.0.1#1.
+in licenses/FFmpeg/copyright. The installed vcpkg port is ffmpeg 9.0.2.
+
+Voice Package archives
+----------------------
+Voice Package import and export use minizip-ng 4.1.0 and its compression
+libraries: zlib 1.3.2, bzip2 1.0.8, liblzma 5.8.4, and zstd 1.5.7.
+Their runtime DLLs are installed next to SubCue.exe. The corresponding
+license texts are in licenses/minizip-ng/, licenses/zlib/, licenses/bzip2/,
+licenses/liblzma/, and licenses/zstd/.
 
 Microsoft Visual C++ Runtime
 ----------------------------

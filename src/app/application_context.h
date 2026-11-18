@@ -21,6 +21,7 @@ namespace subcue {
 class IHttpClient;
 class PlaybackEngine;
 class ProjectSession;
+class LocalTtsRuntime;
 
 class ApplicationContext final {
 public:
@@ -37,11 +38,13 @@ public:
     // 串行执行磁盘任务；提交者负责取消标志，并在销毁前等待自己的 Future。
     [[nodiscard]] QFuture<void> submitProjectStorage(std::function<void()> task);
     [[nodiscard]] QFuture<void> submitAudioProcessing(std::function<void()> task);
+    bool backgroundTasksRunning() const;
     bool trackCloudTask(QObject *owner, const QString &accountId, std::function<void()> cancelAndWait);
     void clearCloudTask(QObject *owner);
     static bool otherCloudInstancesRunning();
     bool beginCloudMutation(const QStringList &accounts);
     void endCloudMutation();
+    std::shared_ptr<LocalTtsRuntime> qwenRuntime();
 
     SettingsManager settingsManager;
     DpapiCredentialStore credentials;
@@ -60,6 +63,7 @@ private:
     QThreadPool projectStorageTasks_;
     QThreadPool audioProcessingTasks_;
     QVector<PlaybackEngine *> audioClients_;
+    std::shared_ptr<LocalTtsRuntime> qwenRuntime_;
 };
 
 } // namespace subcue

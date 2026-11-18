@@ -3,6 +3,8 @@
 #include "project_session.h"
 #include "tts_task_controller.h"
 #include "voice_library_controller.h"
+#include "voice_package_controller.h"
+#include "voice_creation_controller.h"
 #include "voice_studio_controller.h"
 #include "voice_audio_controller.h"
 #include "audio_preview_controller.h"
@@ -125,6 +127,8 @@ int main(int argc, char *argv[])
     subcue::TtsTaskController ttsTasks(&context, &projectSession);
     voiceStudio.setTasks(&ttsTasks);
     subcue::VoiceLibraryController voiceLibrary(&context, &projectSession);
+    subcue::VoicePackageController voicePackages(&context);
+    subcue::VoiceCreationController voiceCreation(&context, &projectSession);
     subcue::AudioPreviewController audioPreview(&context, &projectSession);
     subcue::VoiceAudioController voiceAudio(&context, &projectSession, &voiceStudio, &audioPreview);
     projectSession.setVoiceServices(&ttsTasks, &voiceLibrary, &voiceAudio);
@@ -150,6 +154,8 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("projectSession"), &projectSession);
     engine.rootContext()->setContextProperty(QStringLiteral("ttsTasks"), &ttsTasks);
     engine.rootContext()->setContextProperty(QStringLiteral("voiceLibrary"), &voiceLibrary);
+    engine.rootContext()->setContextProperty(QStringLiteral("voicePackages"), &voicePackages);
+    engine.rootContext()->setContextProperty(QStringLiteral("voiceCreation"), &voiceCreation);
     engine.rootContext()->setContextProperty(QStringLiteral("voiceStudio"), &voiceStudio);
     engine.rootContext()->setContextProperty(QStringLiteral("voiceAudio"), &voiceAudio);
     engine.rootContext()->setContextProperty(QStringLiteral("audioPreview"), &audioPreview);

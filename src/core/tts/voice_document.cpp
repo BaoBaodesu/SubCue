@@ -171,10 +171,15 @@ QString VoiceDocument::spokenText(const QJsonObject &document, const QJsonObject
 }
 QByteArray VoiceDocument::inputKey(const QJsonObject &document, const QJsonObject &item)
 {
-    const QJsonObject input{{QStringLiteral("spokenText"), spokenText(document, item)},
+    QJsonObject input{{QStringLiteral("spokenText"), spokenText(document, item)},
         {QStringLiteral("provider"), item.value(QStringLiteral("provider"))}, {QStringLiteral("model"), item.value(QStringLiteral("model"))},
         {QStringLiteral("modelVersion"), item.value(QStringLiteral("modelVersion"))}, {QStringLiteral("language"), item.value(QStringLiteral("language"))},
         {QStringLiteral("voiceVersionId"), effectiveVoiceVersion(document, item)}, {QStringLiteral("parameters"), item.value(QStringLiteral("parameters"))}};
+    if (!item.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()) {
+        input.insert(QStringLiteral("voicePackageId"), item.value(QStringLiteral("voicePackageId")));
+        input.insert(QStringLiteral("referenceSchemeId"), item.value(QStringLiteral("referenceSchemeId")));
+        input.insert(QStringLiteral("engineBindingId"), item.value(QStringLiteral("engineBindingId")));
+    }
     return QCryptographicHash::hash(QJsonDocument(input).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
 }
 QString VoiceDocument::effectiveVoiceVersion(const QJsonObject &document, const QJsonObject &item)

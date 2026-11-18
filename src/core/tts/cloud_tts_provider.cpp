@@ -98,7 +98,12 @@ TtsBatchReport CloudTtsProvider::generate(const QVector<TtsJob> &jobs, const QSt
     for (const auto &job : jobs) {
         if (QUuid(job.id).isNull() || QUuid(job.id).toString(QUuid::WithoutBraces) != job.id || ids.contains(job.id)
             || !QFileInfo(outputDirectory).isAbsolute() || job.billing.value(QStringLiteral("price")).toObject().value(QStringLiteral("model")).toString() != job.input.model
-            || job.billing.value(QStringLiteral("price")).toObject().value(QStringLiteral("region")).toString() != job.input.region) { report.error = QStringLiteral("任务身份、输出目录或价格快照无效，未调用云端。"); return report; }
+            || job.billing.value(QStringLiteral("price")).toObject().value(QStringLiteral("region")).toString() != job.input.region) {
+            report.error = QStringLiteral("任务身份、输出目录或价格快照无效，未调用云端。任务=%1 模型=%2 价格模型=%3 地域=%4 价格地域=%5")
+                .arg(job.id, job.input.model, job.billing.value(QStringLiteral("price")).toObject().value(QStringLiteral("model")).toString(),
+                    job.input.region, job.billing.value(QStringLiteral("price")).toObject().value(QStringLiteral("region")).toString());
+            return report;
+        }
         ids.insert(job.id);
         if (!job.input.validate(capabilities(), &report.error)) return report;
         const auto seed = job.input.effectiveParameters.value(QStringLiteral("seed"));

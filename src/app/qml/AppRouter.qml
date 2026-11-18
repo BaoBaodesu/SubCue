@@ -93,7 +93,7 @@ ApplicationWindow {
     property string fileWorkspace: "subtitle"
     readonly property bool modalEditing: popupDepth > 0 || unsavedDialog.visible || saveProjectDialog.visible || openProjectDialog.visible
         || resultDialog.visible || shortcutsDialog.visible || backupDialog.visible || backupFileDialog.visible
-        || restoreSourceDialog.visible || restoreTargetDialog.visible || convertTargetDialog.visible || projectMenu.visible || gpuQueueMenu.visible || ttsTasksDialog.visible || voiceLibraryDialog.visible
+        || restoreSourceDialog.visible || restoreTargetDialog.visible || convertTargetDialog.visible || projectMenu.visible || gpuQueueMenu.visible || ttsTasksDialog.visible || voiceCreationDialog.visible || voiceLibraryDialog.visible
         || (settingsWindow && settingsWindow.visible)
     Component { id: settingsWindowComponent; SettingsWindow { controller: editor } }
     property var settingsWindow: null
@@ -105,9 +105,31 @@ ApplicationWindow {
     }
     TtsTasksDialog { id: ttsTasksDialog; objectName: "ttsTasksDialog"; anchors.centerIn: parent; controller: appWindow.ttsController }
     VoiceLibraryDialog {
-        transcriptRequired: voiceWorkspace.capabilities.referenceRequired !== true || voiceWorkspace.capabilities.transcriptRequired !== false
-        id: voiceLibraryDialog; objectName: "voiceLibraryDialog"; anchors.centerIn: parent; controller: appWindow.voicesController; preview: typeof audioPreview === "undefined" ? null : audioPreview
-        onUseVoice: function(versionId, displayName) { if (voiceController && voiceWorkspace.commitPending()) voiceWorkspace.assignVoice(versionId, voiceController.defaultVoiceVersionId === "" ? "default" : "selected", displayName) }
+        id: voiceLibraryDialog
+        objectName: "voiceLibraryDialog"
+        anchors.centerIn: parent
+        cloudOnly: true
+        controller: appWindow.voicesController
+        preview: typeof audioPreview === "undefined" ? null : audioPreview
+        onUseVoice: function(versionId, displayName) {
+            if (voiceController && voiceWorkspace.commitPending())
+                voiceWorkspace.assignVoice(versionId, voiceController.defaultVoiceVersionId === "" ? "default" : "selected", displayName)
+        }
+    }
+    VoiceCreationPanel {
+        id: voiceCreationDialog
+        anchors.centerIn: parent
+        controller: typeof voiceCreation === "undefined" ? null : voiceCreation
+        preview: typeof audioPreview === "undefined" ? null : audioPreview
+        enginePython: voiceWorkspace.enginePython
+        modelDirectory: voiceWorkspace.modelDirectory
+    }
+    Connections {
+        target: typeof voiceCreation === "undefined" ? null : voiceCreation
+        function onPackageSaved(id) {
+            if (typeof voicePackages !== "undefined") voicePackages.refresh(false)
+            if (typeof voiceLibrary !== "undefined") voiceLibrary.refresh(id)
+        }
     }
     function controllerFor(workspace) { return workspace === "voice" ? voiceController : workspace === "roughcut" ? roughCut : editor }
     function commitAllDrafts() { return subtitleWorkspace.commitPendingCue() && voiceWorkspace.commitPending() }
@@ -446,7 +468,7 @@ ApplicationWindow {
                 SubMenu {
                     id: projectMenu
                     MenuItem { text: qsTr("配音任务记录…"); enabled: ttsController && sharedProject && sharedProject.unified && !storageBusy; onTriggered: ttsTasksDialog.open() }
-                    MenuItem { text: qsTr("声音库…"); enabled: voicesController !== null; onTriggered: voiceLibraryDialog.open() }
+                    MenuItem { text: qsTr("声音库与自由配音"); enabled: voicesController !== null; onTriggered: voiceWorkspace.openFreeStudio() }
                     MenuItem { text: qsTr("备份已保存的统一工程…"); enabled: sharedProject && sharedProject.unified && sharedProject.path !== "" && !storageBusy; onTriggered: backupDialog.open() }
                     MenuItem { text: qsTr("恢复工程备份…"); enabled: !storageBusy; onTriggered: restoreSourceDialog.open() }
                     MenuItem { text: qsTr("恢复未保存的草稿…"); enabled: !storageBusy; onTriggered: { recoveryDialog.projects = sharedProject.recoverableProjects(); recoveryDialog.open() } }
@@ -522,6 +544,13 @@ ApplicationWindow {
         currentIndex: appRouter.workspace === "voice" ? 2 : appRouter.workspace === "roughcut" ? 1 : 0
         SubtitleWorkspace { id: subtitleWorkspace; externalModalEditing: appWindow.modalEditing }
         RoughCutWorkspace { id: roughWorkspace; externalModalEditing: appWindow.modalEditing }
-        VoiceWorkspace { id: voiceWorkspace; externalModalEditing: appWindow.modalEditing; onRequestVoiceLibrary: voiceLibraryDialog.open(); onRequestVoiceCreation: voiceLibraryDialog.openAdd() }
+        VoiceWorkspace {
+            id: voiceWorkspace
+            externalModalEditing: appWindow.modalEditing
+            onRequestVoiceLibrary: voiceWorkspace.openFreeStudio()
+            onRequestCloudLibrary: voiceLibraryDialog.openCloud()
+            onRequestVoiceCreation: voiceCreationDialog.openCreate()
+            onRequestVoiceVersion: function(packageId) { voiceCreationDialog.openVersion(packageId) }
+        }
     }
 }

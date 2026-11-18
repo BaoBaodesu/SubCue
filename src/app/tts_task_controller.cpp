@@ -121,12 +121,37 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                         if (voice && voice->value(QStringLiteral("metadata")).toObject().value(QStringLiteral("qualityState")).toString() != QStringLiteral("approved")) {
                             error = QStringLiteral("声音参考仍待质检，请审核并创建可用版本后生成。"); break;
                         }
-                        if (!voice || voice->value(QStringLiteral("referenceAssetId")).toString() != job.input.referenceAssetId
-                            || voice->value(QStringLiteral("referenceSha256")).toString() != QString::fromLatin1(job.input.referenceSha256.toHex())
-                            || (capabilities.transcriptRequired
-                                && voice->value(QStringLiteral("metadata")).toObject().value(QStringLiteral("referenceText")).toString() != job.input.referenceText)) {
-                            error = QStringLiteral("声音版本未保存到本项目或参考不匹配，未启动生成。"); break;
+                        bool validReference = false;
+                        if (voice) {
+                            const auto metadata = voice->value(QStringLiteral("metadata")).toObject();
+                            if (job.input.referenceSchemeId.isEmpty()) {
+                                validReference = voice->value(QStringLiteral("referenceAssetId")).toString() == job.input.referenceAssetId
+                                    && voice->value(QStringLiteral("referenceSha256")).toString() == QString::fromLatin1(job.input.referenceSha256.toHex())
+                                    && (!capabilities.transcriptRequired || metadata.value(QStringLiteral("referenceText")).toString() == job.input.referenceText);
+                            } else {
+                                for (const auto &schemeValue : metadata.value(QStringLiteral("voicePackage")).toObject().value(QStringLiteral("schemes")).toArray()) {
+                                    const auto scheme = schemeValue.toObject();
+                                    if (scheme.value(QStringLiteral("id")).toString() != job.input.referenceSchemeId) continue;
+                                    const auto asset = scheme.value(QStringLiteral("asset")).toObject();
+                                    validReference = asset.value(QStringLiteral("projectAssetId")).toString() == job.input.referenceAssetId
+                                        && asset.value(QStringLiteral("sha256")).toString() == QString::fromLatin1(job.input.referenceSha256.toHex())
+                                        && scheme.value(QStringLiteral("language")).toString() == job.input.referenceLanguage
+                                        && (!capabilities.transcriptRequired || scheme.value(QStringLiteral("transcript")).toString() == job.input.referenceText);
+                                }
+                            }
+                            if (!job.input.engineBindingId.isEmpty()) {
+                                bool validBinding = false;
+                                for (const auto &bindingValue : metadata.value(QStringLiteral("voicePackage")).toObject().value(QStringLiteral("bindings")).toArray()) {
+                                    const auto binding = bindingValue.toObject();
+                                    if (binding.value(QStringLiteral("id")).toString() != job.input.engineBindingId) continue;
+                                    validBinding = binding.value(QStringLiteral("engine")).toString() == job.input.provider
+                                        && (binding.value(QStringLiteral("modelVersion")).toString().isEmpty()
+                                            || binding.value(QStringLiteral("modelVersion")).toString() == job.input.modelVersion);
+                                }
+                                if (!validBinding) { error = QStringLiteral("声音引擎绑定或模型版本已变化，请重新试听并绑定，未启动生成。"); break; }
+                            }
                         }
+                        if (!validReference) { error = QStringLiteral("声音版本或句级参考方案未保存到本项目，未启动生成。"); break; }
                         bool found = false;
                         for (const auto &value : assets) {
                             const auto asset = value.toObject();

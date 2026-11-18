@@ -55,12 +55,13 @@ def keep_owned_segments(segments, chunks):
     return sorted(kept, key=lambda segment: (segment["start"], segment["end"]))
 
 
-def qwen(model_dir, aligner_dir, chunks, progress=None):
+def qwen(model_dir, aligner_dir, chunks, progress=None, language="Chinese"):
     import gc
     import torch
     from qwen_asr import Qwen3ASRModel
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable; Qwen3-ASR requires an NVIDIA CUDA PyTorch runtime")
+    forced_language = None if language.lower() == "auto" else language
     if progress:
         progress("load-asr", 0, 1, "正在加载 Qwen3-ASR 模型")
     model = Qwen3ASRModel.from_pretrained(model_dir, dtype=torch.float16,
@@ -69,8 +70,9 @@ def qwen(model_dir, aligner_dir, chunks, progress=None):
         progress("load-asr", 1, 1, "Qwen3-ASR 模型已加载")
     recognized = []
     for index, chunk in enumerate(chunks):
-        result = model.transcribe(audio=chunk["path"], language="Chinese")[0]
-        recognized.append((chunk, getattr(result, "text", "")))
+        result = model.transcribe(audio=chunk["path"], language=forced_language)[0]
+        detected_language = getattr(result, "language", "") or forced_language or "Chinese"
+        recognized.append((chunk, getattr(result, "text", ""), detected_language))
         if progress:
             progress("recognize", index + 1, len(chunks), "正在识别音频分块")
     # 8GB 显存下不得同时常驻 ASR 和 Forced Aligner。
@@ -84,10 +86,10 @@ def qwen(model_dir, aligner_dir, chunks, progress=None):
         aligner = Qwen3ForcedAligner.from_pretrained(aligner_dir, dtype=torch.float16, device_map="cuda:0")
         if progress:
             progress("load-aligner", 1, 1, "Forced Aligner 已加载")
-        for index, (chunk, text) in enumerate(recognized):
+        for index, (chunk, text, detected_language) in enumerate(recognized):
             if not text.strip():
                 continue
-            aligned = aligner.align(audio=chunk["path"], text=text, language="Chinese")[0]
+            aligned = aligner.align(audio=chunk["path"], text=text, language=detected_language)[0]
             for item in aligned.items:
                 segments.append({"start": chunk["startMs"] / 1000 + item.start_time,
                                  "end": chunk["startMs"] / 1000 + item.end_time,
@@ -96,7 +98,7 @@ def qwen(model_dir, aligner_dir, chunks, progress=None):
                 progress("align", index + 1, len(recognized), "正在生成字词时间")
         return keep_owned_segments(segments, chunks)
     else:
-        for chunk, text in recognized:
+        for chunk, text, _detected_language in recognized:
             # 没有 Forced Aligner 时只声明整个分块的粗范围，不能伪造 10ms 精确时间戳。
             if "endMs" not in chunk:
                 import soundfile
@@ -189,7 +191,7 @@ def run_request(request, progress=None):
         check(request["provider"])
         return {"cuda": True, "provider": request["provider"]}
     segments = (qwen(request["modelDirectory"], request.get("forcedAlignerDirectory", ""),
-                     request["chunks"], progress) if request["provider"] == "qwen3"
+                     request["chunks"], progress, request.get("language", "Chinese")) if request["provider"] == "qwen3"
                 else funasr(request["modelDirectory"], request["chunks"]))
     return {"segments": segments}
 

@@ -63,6 +63,11 @@ QJsonObject candidateFor(const QJsonObject &row)
     const auto quality = result.value(QStringLiteral("quality")).toObject();
     QJsonObject frozen{{QStringLiteral("spoken"), input.value(QStringLiteral("spokenText"))}, {QStringLiteral("manualSpoken"), true}};
     for (const auto &key : {QStringLiteral("voiceVersionId"), QStringLiteral("parameters"), QStringLiteral("provider"), QStringLiteral("model"), QStringLiteral("modelVersion"), QStringLiteral("language")}) frozen.insert(key, input.value(key));
+    if (!input.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()) {
+        frozen.insert(QStringLiteral("voicePackageId"), input.value(QStringLiteral("voicePackageId")));
+        frozen.insert(QStringLiteral("referenceSchemeId"), input.value(QStringLiteral("referenceSchemeId")));
+        frozen.insert(QStringLiteral("engineBindingId"), input.value(QStringLiteral("engineBindingId")));
+    }
     return {{QStringLiteral("id"), row.value(QStringLiteral("id"))}, {QStringLiteral("segmentId"), input.value(QStringLiteral("segmentId"))},
         {QStringLiteral("path"), row.value(QStringLiteral("audioPath"))}, {QStringLiteral("sampleCount"), quality.value(QStringLiteral("sampleCount"))},
         {QStringLiteral("sampleRate"), quality.value(QStringLiteral("sampleRate"))}, {QStringLiteral("sha256"), quality.value(QStringLiteral("sha256"))},
@@ -447,7 +452,8 @@ void VoiceStudioController::setTasks(TtsTaskController *tasks)
         connect(tasks_, &TtsTaskController::candidateCommitted, this, [self] { if (self) self->loadCandidates(); });
         connect(tasks_, &TtsTaskController::finished, this, [self] { if (self) self->loadCandidates(); }); }
 }
-void VoiceStudioController::bindVoiceVersion(const QString &versionId, const QString &scope, const QString &displayName)
+void VoiceStudioController::bindVoiceVersion(const QString &versionId, const QString &scope, const QString &displayName,
+    const QString &schemeId, const QString &bindingId)
 {
     if (busy_ || session_->assetMutationBlocked() || (selectedId_.isEmpty() && scope != QStringLiteral("default"))) return;
     if (scope != QStringLiteral("selected") && scope != QStringLiteral("paragraph") && scope != QStringLiteral("unbound") && scope != QStringLiteral("default") && scope != QStringLiteral("selection")) return;
@@ -465,31 +471,68 @@ void VoiceStudioController::bindVoiceVersion(const QString &versionId, const QSt
     }
     const auto path = session_->storagePath();
     const auto libraryPath = QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voices.sqlite")); emit changed();
-    task_ = context_->submitProjectStorage([self, epoch, cancel, ids, scope, path, libraryPath, versionId, displayName] {
-        QString error; ProjectStore store(path);
+    task_ = context_->submitProjectStorage([self, epoch, cancel, ids, scope, path, libraryPath, versionId, displayName, schemeId, bindingId] {
+        QString error; ProjectStore store(path); QJsonObject voice;
         bool success = false;
         try {
-            auto version = store.voiceVersion(versionId, &error);
-            if (!version && error.isEmpty()) success = VoiceLibrary(libraryPath).copyVersionToProject(versionId, store, &error, cancel);
-            else success = version.has_value();
+            auto existing = store.voiceVersion(versionId, &error);
+            if (!existing && error.isEmpty()) success = VoiceLibrary(libraryPath).copyVersionToProject(versionId, store, &error, cancel);
+            else success = existing.has_value();
+            if (success) {
+                const auto imported = store.voiceVersion(versionId, &error);
+                if (imported) voice = *imported; else success = false;
+            }
         } catch (...) { error = QStringLiteral("声音复制发生异常，请检查参考资产和磁盘。"); }
-        if (self) QMetaObject::invokeMethod(self.data(), [self, epoch, cancel, ids, scope, versionId, displayName, success, error] {
+        if (self) QMetaObject::invokeMethod(self.data(), [self, epoch, cancel, ids, scope, versionId, displayName, schemeId, bindingId, voice, success, error] {
             if (!self || self->epoch_ != epoch) return; self->busy_ = false;
             if (!success || cancel->load()) { self->status_ = cancel->load() ? QStringLiteral("声音绑定已取消。") : error; emit self->changed(); return; }
+            const auto metadata = voice.value(QStringLiteral("metadata")).toObject();
+            const auto package = metadata.value(QStringLiteral("voicePackage")).toObject();
+            const auto schemes = package.value(QStringLiteral("schemes")).toArray();
+            const auto selectedScheme = schemeId.isEmpty() ? metadata.value(QStringLiteral("referenceSchemeId")).toString() : schemeId;
+            if (!schemeId.isEmpty()) {
+                bool found = false;
+                for (const auto &value : schemes) found |= value.toObject().value(QStringLiteral("id")).toString() == schemeId;
+                if (!found) { self->status_ = QStringLiteral("参考方案不属于当前声音版本，未修改工程。"); emit self->changed(); return; }
+            }
+            const auto selectedBinding = bindingId.isEmpty() ? metadata.value(QStringLiteral("engineBindingId")).toString() : bindingId;
+            if (!bindingId.isEmpty()) {
+                bool found = false;
+                for (const auto &value : package.value(QStringLiteral("bindings")).toArray()) {
+                    const auto binding = value.toObject();
+                    found |= binding.value(QStringLiteral("id")).toString() == bindingId && binding.value(QStringLiteral("engine")).toString() == QLatin1String("qwen-local");
+                }
+                if (!found) { self->status_ = QStringLiteral("引擎绑定不属于当前声音版本，未修改工程。"); emit self->changed(); return; }
+            }
             auto next = self->document_; auto items = next.value(QStringLiteral("segments")).toArray();
             if (!displayName.trimmed().isEmpty()) {
                 auto names = next.value(QStringLiteral("voiceNames")).toObject(); names.insert(versionId, displayName.trimmed()); next.insert(QStringLiteral("voiceNames"), names);
             }
-            if (scope == QStringLiteral("default")) {
-                self->commit(VoiceDocument::setDefaultVoice(next, versionId), QStringLiteral("默认旁白已更新；局部音色、已有音频及人工编排保留，继承句需重新生成。")); self->loadCandidates();
-                return;
-            }
+            if (scope == QStringLiteral("default")) next = VoiceDocument::setDefaultVoice(next, versionId);
+            const auto packageId = metadata.value(QStringLiteral("voicePackageId")).toString();
             for (int i = 0; i < items.size(); ++i) {
-                auto item = items[i].toObject(); if (!ids.contains(item.value(QStringLiteral("id")).toString())) continue;
-                if (scope == QStringLiteral("unbound") && !item.value(QStringLiteral("voiceVersionId")).toString().isEmpty()) continue;
-                if (item.value(QStringLiteral("voiceVersionId")).toString() != versionId) { item.insert(QStringLiteral("voiceVersionId"), versionId); item.insert(QStringLiteral("inputVersion"), QString::number(item.value(QStringLiteral("inputVersion")).toString().toLongLong() + 1)); items[i] = item; }
+                auto item = items[i].toObject();
+                if (scope == QStringLiteral("default")) {
+                    if (!item.value(QStringLiteral("voiceVersionId")).toString().isEmpty() || item.value(QStringLiteral("locked")).toBool()) continue;
+                } else {
+                    if (!ids.contains(item.value(QStringLiteral("id")).toString())) continue;
+                    if (scope == QStringLiteral("unbound") && !item.value(QStringLiteral("voiceVersionId")).toString().isEmpty()) continue;
+                }
+                const auto previousKey = VoiceDocument::inputKey(next, item);
+                if (scope != QStringLiteral("default")) item.insert(QStringLiteral("voiceVersionId"), versionId);
+                if (packageId.isEmpty()) {
+                    item.remove(QStringLiteral("voicePackageId")); item.remove(QStringLiteral("referenceSchemeId")); item.remove(QStringLiteral("engineBindingId"));
+                } else {
+                    item.insert(QStringLiteral("voicePackageId"), packageId);
+                    item.insert(QStringLiteral("referenceSchemeId"), selectedScheme);
+                    item.insert(QStringLiteral("engineBindingId"), selectedBinding);
+                }
+                if (scope != QStringLiteral("default") && VoiceDocument::inputKey(next, item) != previousKey)
+                    item.insert(QStringLiteral("inputVersion"), QString::number(item.value(QStringLiteral("inputVersion")).toString().toLongLong() + 1));
+                items[i] = item;
             }
-            next.insert(QStringLiteral("segments"), items); self->commit(next, QStringLiteral("项目声音版本已绑定，旧 Take 保留并标记失效。")); self->loadCandidates();
+            next.insert(QStringLiteral("segments"), items);
+            self->commit(next, scope == QStringLiteral("default") ? QStringLiteral("默认旁白已更新；局部音色、已有音频及人工编排保留。") : QStringLiteral("项目声音版本已绑定，旧 Take 保留并标记失效。")); self->loadCandidates();
         }, Qt::QueuedConnection);
     });
 }
@@ -690,6 +733,7 @@ void VoiceStudioController::loadCandidates(int offset, const QString &segmentId)
         if (!found) { status_ = QStringLiteral("该句不属于当前文稿或归档。"); emit changed(); return; }
     }
     if (candidateCancel_) *candidateCancel_ = true;
+    candidateTask_.waitForFinished(); // 旧任务被覆盖后不再有引用等待它；先等完再覆盖，析构时无遗漏的后台任务。
     candidateCancel_ = std::make_shared<std::atomic<bool>>(false); const auto cancel = candidateCancel_;
     candidatesLoading_ = true; const auto epoch = ++candidateEpoch_; const QPointer<VoiceStudioController> self(this); emit candidatesChanged();
     QStringList versions;
@@ -766,6 +810,7 @@ QVariantMap VoiceStudioController::engineCapabilities(const QString &engine) con
             : engine == QStringLiteral("index") ? LocalTtsProvider::Kind::Index25
             : engine == QStringLiteral("gpt") ? LocalTtsProvider::Kind::GptProPlus : LocalTtsProvider::Kind::QwenBase, {}, {}).capabilities();
     return {{QStringLiteral("languages"), capabilities.languages}, {QStringLiteral("parameters"), capabilities.parameters},
+        {QStringLiteral("referenceLanguages"), capabilities.referenceLanguages},
         {QStringLiteral("referenceRequired"), capabilities.referenceRequired}, {QStringLiteral("transcriptRequired"), capabilities.transcriptRequired}};
 }
 QVariantMap VoiceStudioController::generationReadiness(const QString &engine, const QString &python, const QString &directory) const
@@ -961,13 +1006,37 @@ void VoiceStudioController::generateLocal(const QString &engine, const QString &
                 const auto voice = store.voiceVersion(VoiceDocument::effectiveVoiceVersion(next, item), &error);
                 if (!voice || voice->value(QStringLiteral("metadata")).toObject().value(QStringLiteral("qualityState")).toString() != QStringLiteral("approved")) { if (error.isEmpty()) error = QStringLiteral("每句需绑定本项目已审核的本地参考版本；云 Voice ID 不能用于本地克隆。"); break; }
                 const auto metadata = voice->value(QStringLiteral("metadata")).toObject();
+                auto referenceAssetId = voice->value(QStringLiteral("referenceAssetId")).toString();
+                auto referenceSha256 = voice->value(QStringLiteral("referenceSha256")).toString();
+                auto referenceText = metadata.value(QStringLiteral("referenceText")).toString();
+                auto referenceLanguage = metadata.value(QStringLiteral("referenceLanguage")).toString(QStringLiteral("Chinese"));
+                const auto schemeId = item.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()
+                    ? metadata.value(QStringLiteral("referenceSchemeId")).toString() : item.value(QStringLiteral("referenceSchemeId")).toString();
+                if (!schemeId.isEmpty()) {
+                    bool found = false;
+                    for (const auto &schemeValue : metadata.value(QStringLiteral("voicePackage")).toObject().value(QStringLiteral("schemes")).toArray()) {
+                        const auto scheme = schemeValue.toObject();
+                        if (scheme.value(QStringLiteral("id")).toString() != schemeId) continue;
+                        found = true;
+                        const auto asset = scheme.value(QStringLiteral("asset")).toObject();
+                        referenceAssetId = asset.value(QStringLiteral("projectAssetId")).toString();
+                        referenceSha256 = asset.value(QStringLiteral("sha256")).toString();
+                        referenceText = scheme.value(QStringLiteral("transcript")).toString();
+                        referenceLanguage = scheme.value(QStringLiteral("language")).toString(QStringLiteral("Chinese"));
+                    }
+                    if (!found) { error = QStringLiteral("句级参考方案未保存到当前工程，未派发生成。"); break; }
+                }
                 TtsJob job; job.id = QUuid::createUuid().toString(QUuid::WithoutBraces); job.input.projectId = projectId; job.input.projectGeneration = generation;
+                job.priority = scope == QStringLiteral("selected") ? 0 : scope == QStringLiteral("paragraph") ? 1 : 2;
                 job.input.segmentId = id; job.input.inputVersion = item.value(QStringLiteral("inputVersion")).toString().toLongLong(); job.input.spokenText = VoiceDocument::spokenText(next, item);
                 job.input.provider = capabilities.provider; job.input.model = item.value(QStringLiteral("model")).toString(); job.input.modelVersion = version; job.input.language = item.value(QStringLiteral("language")).toString();
-                job.input.voiceVersionId = VoiceDocument::effectiveVoiceVersion(next, item); job.input.referenceAssetId = voice->value(QStringLiteral("referenceAssetId")).toString();
-                job.input.referenceSha256 = QByteArray::fromHex(voice->value(QStringLiteral("referenceSha256")).toString().toLatin1()); job.input.referenceText = metadata.value(QStringLiteral("referenceText")).toString(); job.input.effectiveParameters = item.value(QStringLiteral("parameters")).toObject();
+                job.input.voiceVersionId = VoiceDocument::effectiveVoiceVersion(next, item); job.input.referenceAssetId = referenceAssetId;
+                job.input.referenceSha256 = QByteArray::fromHex(referenceSha256.toLatin1()); job.input.referenceText = referenceText; job.input.effectiveParameters = item.value(QStringLiteral("parameters")).toObject();
                 if (!capabilities.transcriptRequired) job.input.referenceText.clear();
-                job.input.referenceLanguage = metadata.value(QStringLiteral("referenceLanguage")).toString(QStringLiteral("Chinese"));
+                job.input.referenceLanguage = referenceLanguage;
+                job.input.voicePackageId = metadata.value(QStringLiteral("voicePackageId")).toString();
+                job.input.referenceSchemeId = schemeId; job.input.engineBindingId = item.value(QStringLiteral("engineBindingId")).toString().isEmpty()
+                    ? metadata.value(QStringLiteral("engineBindingId")).toString() : item.value(QStringLiteral("engineBindingId")).toString();
                 if (!job.input.validate(capabilities, &error)) break; jobs.append(job);
             }
         } catch (...) { error = QStringLiteral("声音快照校验异常，未派发生成。"); }
@@ -982,7 +1051,8 @@ void VoiceStudioController::generateLocal(const QString &engine, const QString &
                     self->status_ = QStringLiteral("文稿或任务状态已变化，请重新检查生成范围。"); emit self->changed(); return;
                 }
                 if (!self->commit(next, QStringLiteral("生成条件已冻结，旧候选和人工编排保留。"))) return;
-                const bool started = self->tasks_->start(LocalTtsProvider(kind, python, worker, directory), jobs);
+                const bool started = self->tasks_->start(LocalTtsProvider(kind, python, worker, directory,
+                    kind == LocalTtsProvider::Kind::QwenBase ? self->context_->qwenRuntime() : nullptr), jobs);
                 self->status_ = started ? QStringLiteral("真实本地批次已启动，新结果只进入候选，不自动覆盖编辑。") : self->tasks_->statusText(); emit self->changed();
             };
             if (review) {

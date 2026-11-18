@@ -28,7 +28,7 @@ struct StorageCleanupResult final {
 class StorageCleaner final {
 public:
     StorageCleaner(QString projectRoot, QString modelsRoot, QString keepBuildDirectory,
-                   QStringList protectedPaths = {});
+                   QStringList protectedPaths = {}, QString runtimeDataDirectory = {});
 
     [[nodiscard]] QVector<StorageTarget> scan() const;
     [[nodiscard]] StorageCleanupResult remove(
@@ -52,6 +52,7 @@ private:
     QString modelsRoot_;
     QString keepBuildDirectory_;
     QStringList protectedPaths_;
+    QString runtimeDataDirectory_;
 };
 
 } // namespace subcue

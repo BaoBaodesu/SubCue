@@ -171,6 +171,19 @@ foreach(_dll IN LISTS _ffmpeg_runtime)
     file(COPY "${FFMPEG_BIN_DIR}/${_dll}" DESTINATION "${SUBCUE_PACKAGE_DIR}")
 endforeach()
 
+get_filename_component(_vcpkg_share_dir "${FFMPEG_SHARE_DIR}" DIRECTORY)
+set(_archive_runtime z.dll bz2.dll liblzma.dll zstd.dll)
+if(SUBCUE_BUILD_TYPE STREQUAL "Debug")
+    set(_archive_runtime zd.dll bz2d.dll liblzma.dll zstd.dll)
+endif()
+foreach(_dll IN LISTS _archive_runtime)
+    if(NOT EXISTS "${FFMPEG_BIN_DIR}/${_dll}")
+        message(FATAL_ERROR "Missing archive runtime DLL: ${FFMPEG_BIN_DIR}/${_dll}")
+    endif()
+    file(COPY "${FFMPEG_BIN_DIR}/${_dll}" DESTINATION "${SUBCUE_PACKAGE_DIR}")
+    list(APPEND _required "${SUBCUE_PACKAGE_DIR}/${_dll}")
+endforeach()
+
 if(CUDA_BIN_DIR)
     foreach(_dll IN ITEMS cublas64_13.dll cublasLt64_13.dll cudart64_13.dll)
         if(NOT EXISTS "${CUDA_BIN_DIR}/x64/${_dll}")
@@ -230,6 +243,21 @@ if(EXISTS "${FFMPEG_SHARE_DIR}/copyright")
     file(MAKE_DIRECTORY "${_license_dir}/FFmpeg")
     file(COPY "${FFMPEG_SHARE_DIR}/copyright" DESTINATION "${_license_dir}/FFmpeg")
 endif()
+foreach(_library IN ITEMS minizip-ng zlib bzip2 liblzma zstd)
+    set(_copyright "${_vcpkg_share_dir}/${_library}/copyright")
+    if(NOT EXISTS "${_copyright}")
+        message(FATAL_ERROR "Missing archive dependency license: ${_copyright}")
+    endif()
+    file(MAKE_DIRECTORY "${_license_dir}/${_library}")
+    file(COPY "${_copyright}" DESTINATION "${_license_dir}/${_library}")
+    list(APPEND _required "${_license_dir}/${_library}/copyright")
+endforeach()
+set(_lzma_license "${_vcpkg_share_dir}/doc/xz/COPYING.0BSD")
+if(NOT EXISTS "${_lzma_license}")
+    message(FATAL_ERROR "Missing complete liblzma license: ${_lzma_license}")
+endif()
+file(COPY "${_lzma_license}" DESTINATION "${_license_dir}/liblzma")
+list(APPEND _required "${_license_dir}/liblzma/COPYING.0BSD")
 
 file(WRITE "${SUBCUE_PACKAGE_DIR}/README.txt"
 "SubCue Windows x64
@@ -305,7 +333,7 @@ if(_forbidden_hits)
     message(FATAL_ERROR "Package contains forbidden runtime files:\n${_forbidden_hits}")
 endif()
 
-set(_required
+list(APPEND _required
     "${SUBCUE_PACKAGE_DIR}/inference/tts_python_worker.py"
     "${SUBCUE_PACKAGE_DIR}/inference/audio_emotion_worker.py"
     "${SUBCUE_PACKAGE_DIR}/inference/tts_external_engines.py"

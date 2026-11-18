@@ -44,11 +44,15 @@ VoiceLibraryController::~VoiceLibraryController() { cancelAndWait(); }
 void VoiceLibraryController::cancel() { cancel_ = true; if (previewLoading_) previewCancel_ = true; }
 void VoiceLibraryController::cancelAndWait()
 {
-    cancel(); previewCancel_ = true; requests_.waitForDone(); context_->clearCloudTask(this); task_.waitForFinished(); audioTask_.waitForFinished(); ++epoch_; cloudPreview_.clear(); cloudPreviewDirectory_.reset();
+    cancel(); pendingRefresh_.reset(); previewCancel_ = true; requests_.waitForDone(); context_->clearCloudTask(this); task_.waitForFinished(); audioTask_.waitForFinished(); ++epoch_;
+    // 先通知停播再释放目录：正在播放的样本被 FFmpeg 占用时，直接删除会让临时目录残留 %TEMP%。
+    if (cloudPreviewDirectory_ || sampleDirectory_ || derivedDirectory_) emit auditionResetRequested();
+    cloudPreview_.clear(); cloudPreviewDirectory_.reset();
     if (cloudVoiceMutation_) { context_->endCloudMutation(); cloudVoiceMutation_ = false; }
     previewLoading_ = false;
+    derived_.clear(); derivedDirectory_.reset();
     if (creating_) {
-        creating_ = false; committingCreation_ = false; samples_.clear(); sampleDirectory_.reset(); derivedDirectory_.reset();
+        creating_ = false; committingCreation_ = false; samples_.clear(); sampleDirectory_.reset();
     }
     if (catalog_.value(QStringLiteral("state")) == QStringLiteral("loading")) { catalog_.insert(QStringLiteral("state"), QStringLiteral("cancelled")); catalog_.insert(QStringLiteral("message"), QStringLiteral("查询已取消，当前声音绑定保留。")); }
     if (busy_) { busy_ = false; status_ = QStringLiteral("操作已停止；已提交的声音版本保留。"); statusIsWarning_ = true; }
@@ -101,11 +105,20 @@ void VoiceLibraryController::submit(std::function<bool(VoiceLibrary &, QString &
                 if (error.isEmpty()) { self->creating_ = false; self->samples_.clear(); self->sampleDirectory_.reset(); }
             }
             emit self->changed(); emit self->operationFinished(success);
+            if (self->pendingRefresh_) {
+                const auto pending = *self->pendingRefresh_; self->pendingRefresh_.reset();
+                self->refresh(std::get<0>(pending), std::get<1>(pending), std::get<2>(pending), std::get<3>(pending));
+            }
         }, Qt::QueuedConnection);
     });
 }
 void VoiceLibraryController::refresh(const QString &profileId, bool includeArchived, int profileOffset, int versionOffset)
 {
+    if (busy_) {
+        pendingRefresh_ = std::make_tuple(profileId, includeArchived, profileOffset, versionOffset);
+        return;
+    }
+    pendingRefresh_.reset();
     submit([profileId](VoiceLibrary &, QString &selected, QString &) { selected = profileId; return true; }, QStringLiteral("声音库已读取。"), std::max(0, profileOffset), std::max(0, versionOffset), includeArchived ? 1 : 0);
 }
 QVariantMap VoiceLibraryController::creationCapabilities() const
@@ -294,7 +307,7 @@ void VoiceLibraryController::analyzeCreationSamples()
             std::unique_ptr<IAsrService> service;
             std::optional<InferenceManager::Lease> lease;
             if (asrReady) {
-                lease = InferenceManager::instance().acquire(cancel, -1, QStringLiteral("声音样本分析批次"));
+                lease = InferenceManager::instance().acquire(cancel, -1, QStringLiteral("声音样本分析批次"), {}, 3);
                 if (lease) service = AsrProviderFactory(nullptr).create(settings, {});
             }
             for (int i = 0; i < updated.size(); ++i) {
@@ -399,7 +412,8 @@ void VoiceLibraryController::editCreationTranscript(int index, const QString &tr
 }
 void VoiceLibraryController::createFromSamples(const QString &name, bool transcriptRequired)
 {
-    if (!creating_ || busy_) return;
+    if (busy_) { statusIsWarning_ = true; status_ = QStringLiteral("正在处理声音库，请等待或取消当前操作。"); emit changed(); return; }
+    if (!creating_) { statusIsWarning_ = true; status_ = QStringLiteral("创建会话已结束，请重新开始并添加参考音频。"); emit changed(); return; }
     creationTranscriptRequired_ = transcriptRequired;
     if (name.trimmed().isEmpty()) { statusIsWarning_ = true; status_ = QStringLiteral("请填写音色名称。"); emit changed(); return; }
     if (creationPromptIndex_ < 0 || creationPromptIndex_ >= samples_.size()) {
@@ -1046,7 +1060,9 @@ void VoiceLibraryController::cancelPreview()
 {
     if (!previewLoading_) return;
     previewCancel_ = true; requests_.waitForDone(); ++epoch_; previewLoading_ = false; busy_ = false;
-    context_->clearCloudTask(this); cloudPreview_.clear(); cloudPreviewDirectory_.reset();
+    context_->clearCloudTask(this);
+    if (cloudPreviewDirectory_) emit auditionResetRequested();
+    cloudPreview_.clear(); cloudPreviewDirectory_.reset();
     status_ = QStringLiteral("试听准备已停止。"); emit changed();
 }
 void VoiceLibraryController::previewCloudVoice(const QString &id)
@@ -1368,7 +1384,7 @@ void VoiceLibraryController::transcribeSamples()
     audioTask_ = context_->submitAudioProcessing([self, epoch, cancel, settings, samples, directory] {
         QVariantList updated = samples; QString error; QSet<QString> texts, processed;
         try {
-            auto lease = InferenceManager::instance().acquire(cancel, -1, QStringLiteral("声音样本中文转写批次"));
+            auto lease = InferenceManager::instance().acquire(cancel, -1, QStringLiteral("声音样本中文转写批次"), {}, 3);
             if (lease) {
                 auto service = AsrProviderFactory(nullptr).create(settings, {});
                 for (const auto &value : samples) {

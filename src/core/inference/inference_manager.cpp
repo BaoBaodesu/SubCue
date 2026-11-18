@@ -5,6 +5,8 @@
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QThread>
 #include <QtCore/QUuid>
+#include "inference/inference_process_group.h"
+#include <algorithm>
 #include <chrono>
 #include <utility>
 #ifdef Q_OS_WIN
@@ -17,74 +19,6 @@
 
 namespace subcue {
 
-#ifdef Q_OS_WIN
-namespace {
-// 创建时加入 Job，避免虚拟环境启动器先派生子进程再被取消的竞态。
-class ProcessGroup final {
-public:
-    bool prepare(QProcess &process)
-    {
-        job_ = CreateJobObjectW(nullptr, nullptr);
-        if (!job_) return false;
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return false;
-        SIZE_T bytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        attributes_.resize(static_cast<qsizetype>(bytes));
-        startup_.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes_.data());
-        if (!InitializeProcThreadAttributeList(startup_.lpAttributeList, 1, 0, &bytes)) return false;
-        initialized_ = true;
-        if (!UpdateProcThreadAttribute(startup_.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job_, sizeof(job_), nullptr, nullptr)) return false;
-        process.setCreateProcessArgumentsModifier([this](QProcess::CreateProcessArguments *args) {
-            startup_.StartupInfo = *args->startupInfo;
-            startup_.StartupInfo.cb = sizeof(startup_);
-            args->startupInfo = &startup_.StartupInfo;
-            args->flags |= EXTENDED_STARTUPINFO_PRESENT;
-        });
-        return true;
-    }
-    void terminate()
-    {
-        if (!job_) return;
-        QList<HANDLE> processes;
-        QByteArray data(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 16 * sizeof(ULONG_PTR), '\0');
-        while (true) {
-            auto *ids = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST *>(data.data());
-            if (QueryInformationJobObject(job_, JobObjectBasicProcessIdList, ids, static_cast<DWORD>(data.size()), nullptr)) {
-                for (DWORD i = 0; i < ids->NumberOfProcessIdsInList; ++i) {
-                    if (const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(ids->ProcessIdList[i]))) processes.append(process);
-                }
-                break;
-            }
-            if (GetLastError() != ERROR_MORE_DATA) break;
-            data.resize(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + static_cast<qsizetype>(ids->NumberOfAssignedProcesses) * sizeof(ULONG_PTR));
-        }
-        TerminateJobObject(job_, 1);
-        // 活动计数归零可能早于进程对象发出退出信号，返回前等待所持有的子进程句柄。
-        for (const HANDLE process : processes) {
-            WaitForSingleObject(process, INFINITE);
-            CloseHandle(process);
-        }
-    }
-    ~ProcessGroup()
-    {
-        if (job_) {
-            terminate();
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
-            while (QueryInformationJobObject(job_, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) && accounting.ActiveProcesses > 0) QThread::msleep(10);
-            CloseHandle(job_);
-        }
-        if (initialized_) DeleteProcThreadAttributeList(startup_.lpAttributeList);
-    }
-private:
-    HANDLE job_ = nullptr;
-    STARTUPINFOEXW startup_{};
-    QByteArray attributes_;
-    bool initialized_ = false;
-};
-}
-#endif
 
 InferenceManager &InferenceManager::instance()
 {
@@ -112,7 +46,7 @@ InferenceManager::Lease &InferenceManager::Lease::operator=(Lease &&other) noexc
 InferenceManager::Lease::~Lease() { if (manager_) manager_->release(); }
 
 std::optional<InferenceManager::Lease> InferenceManager::acquire(const std::atomic<bool> *cancel,
-    int timeoutMs, const QString &title, const QString &batchId)
+    int timeoutMs, const QString &title, const QString &batchId, int priority, const QString &residentId)
 {
     QElapsedTimer waiting;
     waiting.start();
@@ -123,8 +57,11 @@ std::optional<InferenceManager::Lease> InferenceManager::acquire(const std::atom
         return Lease(this);
     }
     const quint64 ticket = ++nextTicket_;
-    queue_.push_back({ticket, batchId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : batchId,
-        title.isEmpty() ? QStringLiteral("本地推理") : title});
+    Entry entry{ticket, batchId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : batchId,
+        title.isEmpty() ? QStringLiteral("本地推理") : title, priority};
+    const auto position = std::upper_bound(queue_.begin(), queue_.end(), entry,
+        [](const Entry &left, const Entry &right) { return left.priority < right.priority; });
+    queue_.insert(position, entry);
     lock.unlock(); emit queueChanged(); lock.lock();
     while (true) {
         if ((cancel && cancel->load()) || (timeoutMs >= 0 && waiting.elapsed() >= timeoutMs)) {
@@ -132,6 +69,22 @@ std::optional<InferenceManager::Lease> InferenceManager::acquire(const std::atom
             available_.notify_all();
             lock.unlock(); emit queueChanged();
             return {};
+        }
+        if (depth_ == 0 && residentRelease_ && residentId != residentId_) {
+            const auto releaseResident = residentRelease_;
+            const auto previousId = residentId_;
+            lock.unlock();
+            const bool released = releaseResident();
+            lock.lock();
+            if (released && residentId_ == previousId) {
+                residentId_.clear(); residentRelease_ = {};
+            } else if (!released && residentId_ == previousId) {
+                std::erase_if(queue_, [ticket](const Entry &queued) { return queued.ticket == ticket; });
+                available_.notify_all();
+                lock.unlock(); emit queueChanged();
+                return {};
+            }
+            continue;
         }
         if (depth_ == 0 && !queue_.empty() && queue_.front().ticket == ticket) {
             active_ = queue_.front(); queue_.pop_front();
@@ -141,6 +94,26 @@ std::optional<InferenceManager::Lease> InferenceManager::acquire(const std::atom
         }
         available_.wait_for(lock, std::chrono::milliseconds(50));
     }
+}
+
+void InferenceManager::registerResident(const QString &id, std::function<bool()> release)
+{
+    if (id.isEmpty() || !release) return;
+    {
+        std::lock_guard lock(mutex_);
+        residentId_ = id; residentRelease_ = std::move(release);
+    }
+    emit queueChanged();
+}
+
+void InferenceManager::unregisterResident(const QString &id)
+{
+    {
+        std::lock_guard lock(mutex_);
+        if (residentId_ != id) return;
+        residentId_.clear(); residentRelease_ = {};
+    }
+    emit queueChanged();
 }
 
 void InferenceManager::release()
@@ -171,12 +144,12 @@ InferenceProcessResult InferenceManager::run(
     const std::atomic<bool> *cancel,
     int timeoutMs,
     const std::function<void(const QByteArray &)> &event, const QString &taskTitle, bool gpuTask,
-    const std::function<bool()> &stopRequested)
+    const std::function<bool()> &stopRequested, int priority, const QString &residentId)
 {
     InferenceProcessResult result;
     std::optional<Lease> lease;
     if (gpuTask) {
-        lease = acquire(cancel, timeoutMs, taskTitle);
+        lease = acquire(cancel, timeoutMs, taskTitle, {}, priority, residentId);
         if (!lease) {
             result.cancelled = cancel && cancel->load();
             result.timedOut = !result.cancelled;
@@ -187,7 +160,7 @@ InferenceProcessResult InferenceManager::run(
     waiting.start();
     if (cancel && cancel->load()) { result.cancelled = true; return result; }
 #ifdef Q_OS_WIN
-    ProcessGroup group;
+    InferenceProcessGroup group;
 #endif
     QProcess process;
     auto environment = QProcessEnvironment::systemEnvironment();

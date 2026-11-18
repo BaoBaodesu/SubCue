@@ -119,17 +119,19 @@ AsrResult LocalPythonAsrService::transcribe(const AsrRequest &request)
             QStringLiteral("本地模型未安装或权重不完整：%1").arg(modelDirectory_));
     }
     AnalysisCache cache;
+    const QString language = request.language.isEmpty() ? QStringLiteral("Chinese") : request.language;
     const QFileInfo modelWeight(QDir(modelDirectory_).filePath(QStringLiteral("model.safetensors")));
     const QJsonObject cacheParameters{
         {QStringLiteral("chunkSeconds"), providerId_ == QLatin1String("qwen3")
             ? 20.0 : kAsrChunkDurationSeconds},
         {QStringLiteral("overlapSeconds"), kAsrChunkOverlapSeconds},
         {QStringLiteral("forcedAligner"), forcedAlignerDirectory_},
+        {QStringLiteral("language"), language},
         {QStringLiteral("modelBytes"), modelWeight.size()},
         {QStringLiteral("modelModifiedMs"), modelWeight.lastModified().toMSecsSinceEpoch()}};
     const std::variant<QString, AppError> cacheKeyResult = cache.keyFor(
         request.mediaPath, providerId_ + QLatin1Char(':') + modelDirectory_,
-        QStringLiteral("Chinese"), cacheParameters, QStringLiteral("local-asr-v3"), request.cancel);
+        language, cacheParameters, QStringLiteral("local-asr-v3"), request.cancel);
     if (std::holds_alternative<AppError>(cacheKeyResult)) return std::get<AppError>(cacheKeyResult);
     const QString cacheKey = std::get<QString>(cacheKeyResult);
     if (const std::optional<QJsonObject> cached = cache.load(cacheKey)) {
@@ -167,6 +169,7 @@ AsrResult LocalPythonAsrService::transcribe(const AsrRequest &request)
         {QStringLiteral("taskId"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
         {QStringLiteral("action"), QStringLiteral("transcribe")},
         {QStringLiteral("offlineOnly"), request.offlineOnly},
+        {QStringLiteral("language"), language},
         {QStringLiteral("provider"), providerId_},
         {QStringLiteral("modelDirectory"), modelDirectory_},
         {QStringLiteral("forcedAlignerDirectory"), forcedAlignerDirectory_},
