@@ -2,6 +2,8 @@
 out/
 dist/
 build/
+/Testing/
+/vcpkg_installed/vcpkg/
 
 # 编译中间文件与可执行文件
 *.exe
@@ -15,6 +17,7 @@ build/
 .idea/
 .vscode/
 .vs/
+/.zcode/
 compile_commands.json
 CMakeUserPresets.json
 
@@ -28,6 +31,9 @@ __pycache__/
 # 测试运行期临时目录
 .test_appdata/
 .test_tmp/
+
+# Qt 测试的 QML 类型注册生成文件
+/tests/*_qmltyperegistrations.cpp
 
 # 用户丢在 tests/ 根目录的本地素材；正式夹具只在 media/ 与 golden/
 /tests/*.wav
