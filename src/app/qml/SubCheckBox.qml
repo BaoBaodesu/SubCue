@@ -25,8 +25,8 @@ CheckBox {
         color: control.down ? Theme.buttonPressed
              : control.hovered ? Theme.buttonHover
              : Theme.input
-        border.width: 1
-        border.color: control.checked || control.hovered ? Theme.accent : Theme.border
+        border.width: control.visualFocus ? 2 : 1
+        border.color: control.visualFocus ? Theme.focusBorder : control.checked || control.hovered ? Theme.accent : Theme.border
 
         Text {
             visible: control.checked

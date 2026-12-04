@@ -69,8 +69,8 @@ bool upgradeSchema(Connection &connection, QString *error)
     if (!query.exec(QStringLiteral("SELECT schema_version FROM project")) || !query.next())
         return fail(error, QStringLiteral("统一工程版本缺失。"));
     const int version = query.value(0).toInt();
-    if (version == 5) return true;
-    if (version < 1 || version > 5) return fail(error, QStringLiteral("不支持的统一工程版本。"));
+    if (version == 6) return true;
+    if (version < 1 || version > 6) return fail(error, QStringLiteral("不支持的统一工程版本。"));
     if (version == 1 && !query.exec(QStringLiteral("CREATE TABLE assets(id TEXT PRIMARY KEY,kind TEXT NOT NULL,path TEXT NOT NULL,sha256 BLOB NOT NULL,size INTEGER NOT NULL,external INTEGER NOT NULL)")))
         return fail(error, query.lastError().text());
     if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS job_details(id TEXT PRIMARY KEY REFERENCES jobs(id),input_hash BLOB NOT NULL,provider TEXT NOT NULL,batch_id TEXT NOT NULL,retry_of TEXT REFERENCES jobs(id),diagnostics TEXT NOT NULL,result TEXT NOT NULL,usage TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,is_cloud INTEGER NOT NULL)")))
@@ -89,7 +89,8 @@ bool upgradeSchema(Connection &connection, QString *error)
         || !query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS voice_paragraphs(id TEXT PRIMARY KEY,position INTEGER NOT NULL,data TEXT NOT NULL)"))
         || !query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS voice_segments(id TEXT PRIMARY KEY,paragraph_id TEXT NOT NULL REFERENCES voice_paragraphs(id),position INTEGER NOT NULL,archived INTEGER NOT NULL,voice_version_id TEXT REFERENCES voice_versions(id),selected_take_id TEXT REFERENCES takes(id),data TEXT NOT NULL)"))
         || !query.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS voice_segments_paragraph ON voice_segments(paragraph_id,archived,position)"))
-        || !query.exec(QStringLiteral("UPDATE project SET schema_version=5"))) return fail(error, query.lastError().text());
+        || !query.exec(QStringLiteral("ALTER TABLE voice_segments ADD COLUMN selected_asset_id TEXT REFERENCES assets(id) CHECK(selected_take_id IS NULL OR selected_asset_id IS NULL)"))
+        || !query.exec(QStringLiteral("UPDATE project SET schema_version=6"))) return fail(error, query.lastError().text());
     return true;
 }
 
@@ -113,18 +114,28 @@ bool saveVoiceDocument(Connection &connection, const QJsonObject &document, QStr
         const auto items = document.value(key).toArray();
         for (int i = 0; i < items.size(); ++i) {
             const auto item = items[i].toObject();
-            query.prepare(QStringLiteral("INSERT INTO voice_segments VALUES(?,?,?,?,NULLIF(?,''),NULLIF(?,''),?)"));
+            const auto take = item.value(QStringLiteral("selectedTake")).toObject();
+            const auto audioId = take.value(QStringLiteral("id")).toString();
+            const bool imported = take.value(QStringLiteral("source")) == QStringLiteral("importedAsset");
+            if (imported) {
+                query.prepare(QStringLiteral("SELECT 1 FROM assets WHERE id=? AND kind='derived' AND external=0"));
+                query.addBindValue(audioId);
+                if (!query.exec() || !query.next()) return fail(error, QStringLiteral("找不到工程内的已采用音频资产。"));
+            }
+            query.prepare(QStringLiteral("INSERT INTO voice_segments VALUES(?,?,?,?,NULLIF(?,''),NULLIF(?,''),?,NULLIF(?,''))"));
             query.addBindValue(item.value(QStringLiteral("id")).toString()); query.addBindValue(item.value(QStringLiteral("paragraphId")).toString());
             query.addBindValue(i); query.addBindValue(key == QStringLiteral("archivedSegments") ? 1 : 0);
-            query.addBindValue(item.value(QStringLiteral("voiceVersionId")).toString()); query.addBindValue(item.value(QStringLiteral("selectedTake")).toObject().value(QStringLiteral("id")).toString());
+            query.addBindValue(item.value(QStringLiteral("voiceVersionId")).toString());
+            query.addBindValue(imported ? QString() : audioId);
             query.addBindValue(QJsonDocument(item).toJson(QJsonDocument::Compact));
+            query.addBindValue(imported ? audioId : QString());
             if (!query.exec()) return fail(error, query.lastError().text());
         }
     }
     return true;
 }
 
-std::optional<QJsonObject> loadVoiceDocument(Connection &connection, QString *error)
+std::optional<QJsonObject> loadVoiceDocument(Connection &connection, int version, QString *error)
 {
     QSqlQuery query(connection.db);
     if (!query.exec(QStringLiteral("SELECT metadata FROM voice_document WHERE id=1"))) { fail(error, query.lastError().text()); return {}; }
@@ -139,17 +150,23 @@ std::optional<QJsonObject> loadVoiceDocument(Connection &connection, QString *er
     auto document = metadata.object();
     for (const auto &key : {QStringLiteral("paragraphs"), QStringLiteral("segments"), QStringLiteral("archivedSegments")}) {
         if (!query.exec(key == QStringLiteral("paragraphs") ? QStringLiteral("SELECT data,id FROM voice_paragraphs ORDER BY position")
-            : QStringLiteral("SELECT data,id,paragraph_id,COALESCE(voice_version_id,''),COALESCE(selected_take_id,'') FROM voice_segments WHERE archived=%1 ORDER BY position").arg(key == QStringLiteral("archivedSegments") ? 1 : 0))) {
+            : QStringLiteral("SELECT data,id,paragraph_id,COALESCE(voice_version_id,''),COALESCE(selected_take_id,''),%1 FROM voice_segments WHERE archived=%2 ORDER BY position")
+                .arg(version >= 6 ? QStringLiteral("CASE WHEN selected_asset_id IS NULL THEN '' WHEN EXISTS(SELECT 1 FROM assets WHERE assets.id=selected_asset_id AND assets.kind='derived' AND assets.external=0) THEN selected_asset_id ELSE 'invalid' END") : QStringLiteral("''"))
+                .arg(key == QStringLiteral("archivedSegments") ? 1 : 0))) {
             fail(error, query.lastError().text()); return {};
         }
         QJsonArray items;
         while (query.next()) {
             const auto item = QJsonDocument::fromJson(query.value(0).toByteArray(), &parseError);
             if (!item.isObject() || parseError.error != QJsonParseError::NoError) { fail(error, QStringLiteral("配音文稿实体损坏。")); return {}; }
+            const auto take = item.object().value(QStringLiteral("selectedTake")).toObject();
+            const auto audioId = take.value(QStringLiteral("id")).toString();
+            const bool imported = take.value(QStringLiteral("source")) == QStringLiteral("importedAsset");
             if (item.object().value(QStringLiteral("id")).toString() != query.value(1).toString()
                 || (key != QStringLiteral("paragraphs") && (item.object().value(QStringLiteral("paragraphId")).toString() != query.value(2).toString()
                     || item.object().value(QStringLiteral("voiceVersionId")).toString() != query.value(3).toString()
-                    || item.object().value(QStringLiteral("selectedTake")).toObject().value(QStringLiteral("id")).toString() != query.value(4).toString()))) {
+                    || (imported ? QString() : audioId) != query.value(4).toString()
+                    || (imported ? audioId : QString()) != query.value(5).toString()))) {
                 fail(error, QStringLiteral("配音实体与关系引用不一致，未加载损坏工程。")); return {};
             }
             items.append(item.object());
@@ -223,7 +240,7 @@ std::optional<ProjectStore::Snapshot> ProjectStore::load(QString *error) const
     QJsonParseError parseError;
     const auto modules = QJsonDocument::fromJson(query.value(2).toByteArray(), &parseError);
     const int version = query.value(3).toInt();
-    if ((version < 1 || version > 5) || query.value(0).toString().isEmpty()
+    if ((version < 1 || version > 6) || query.value(0).toString().isEmpty()
         || parseError.error != QJsonParseError::NoError || !modules.isObject()) {
         fail(error, QStringLiteral("工程版本或模块数据无效。")); return {};
     }
@@ -238,8 +255,8 @@ std::optional<ProjectStore::Snapshot> ProjectStore::load(QString *error) const
     if (version >= 4 && !query.exec(QStringLiteral("SELECT id,voice_id,reference_asset_id,metadata FROM voice_versions LIMIT 0"))) {
         fail(error, QStringLiteral("项目声音版本表缺失或无效。")); return {};
     }
-    if (version == 5) {
-        const auto voice = loadVoiceDocument(connection, error); if (!voice) return {};
+    if (version >= 5) {
+        const auto voice = loadVoiceDocument(connection, version, error); if (!voice) return {};
         if (!voice->isEmpty()) snapshot.modules.insert(QStringLiteral("voiceStudio"), *voice);
     }
     if (!connection.db.commit()) { fail(error, connection.db.lastError().text()); return {}; }
@@ -265,7 +282,7 @@ bool ProjectStore::save(const Snapshot &snapshot, QString *error, qint64 *commit
         if (!modules.value(QStringLiteral("voiceStudio")).isObject() || !saveVoiceDocument(connection, modules.value(QStringLiteral("voiceStudio")).toObject(), error)) { connection.db.rollback(); return false; }
         modules.remove(QStringLiteral("voiceStudio"));
     }
-    query.prepare(QStringLiteral("UPDATE project SET modules=?,edit_revision=edit_revision+1 WHERE id=? AND edit_revision=? AND schema_version=5"));
+    query.prepare(QStringLiteral("UPDATE project SET modules=?,edit_revision=edit_revision+1 WHERE id=? AND edit_revision=? AND schema_version=6"));
     query.addBindValue(QJsonDocument(modules).toJson(QJsonDocument::Compact));
     query.addBindValue(snapshot.projectId);
     query.addBindValue(snapshot.revision);
@@ -841,8 +858,22 @@ QJsonArray ProjectStore::assets(QString *error) const
 bool ProjectStore::backup(const QString &destination, QString *error, BackupMode mode,
     const std::atomic<bool> *cancel) const
 {
+    return backup(destination, error, mode, cancel, {});
+}
+
+bool ProjectStore::backup(const QString &destination, QString *error, BackupMode mode,
+    const std::atomic<bool> *cancel, const QByteArray &overwriteHash) const
+{
     if (cancel && cancel->load()) return fail(error, QStringLiteral("备份已取消。"));
-    if (QFileInfo::exists(destination) || QFileInfo::exists(destination + QStringLiteral(".assets")))
+    const QString destinationAssets = destination + QStringLiteral(".assets");
+    QLockFile destinationLock(destination + QStringLiteral(".lock"));
+    if (!overwriteHash.isEmpty()) {
+        if (!destinationLock.tryLock(0)) return fail(error, QStringLiteral("目标工程正在写入。"));
+        if (QFileInfo(destination).isSymLink() || QFileInfo(destinationAssets).isSymLink()
+            || !ProjectStore(destination).load(error)
+            || RoughCutProjectSerializer::mediaSha256(destination, error, cancel) != overwriteHash)
+            return fail(error, QStringLiteral("目标工程已变化，或无法验证，请重新选择并确认。"));
+    } else if (QFileInfo::exists(destination) || QFileInfo::exists(destinationAssets))
         return fail(error, QStringLiteral("备份目标已存在。"));
     if (!load(error)) return false;
     QTemporaryDir staging(QFileInfo(destination).absoluteDir().filePath(QStringLiteral(".subcue-backup-XXXXXX")));
@@ -910,6 +941,37 @@ bool ProjectStore::backup(const QString &destination, QString *error, BackupMode
     }
     if (!ProjectStore(databasePath).load(error)) return false;
     if (cancel && cancel->load()) return fail(error, QStringLiteral("备份已取消。"));
+    if (!overwriteHash.isEmpty()) {
+        if (!QDir().mkpath(destinationAssets)) return fail(error, QStringLiteral("无法创建目标资产目录。"));
+        const QDir stagedAssets(staging.filePath(QStringLiteral("assets")));
+        for (const auto &name : stagedAssets.entryList(QDir::Files)) {
+            if (cancel && cancel->load()) return fail(error, QStringLiteral("另存已取消。"));
+            const QString target = QDir(destinationAssets).filePath(name);
+            if (QFileInfo(target).isSymLink()) return fail(error, QStringLiteral("目标资产路径是链接。"));
+            if (QFileInfo::exists(target)) {
+                const auto expected = QByteArray::fromHex(QFileInfo(name).completeBaseName().toLatin1());
+                if (RoughCutProjectSerializer::mediaSha256(target, error, cancel) != expected)
+                    return fail(error, QStringLiteral("目标已有同名但内容不同的资产。"));
+            } else if (!QFile::rename(stagedAssets.filePath(name), target)) {
+                return fail(error, QStringLiteral("无法发布配音资产。"));
+            }
+        }
+        // 旧库引用的内容寻址资产保留到数据库替换之后，保证发布前后都可打开。
+        QFile source(databasePath);
+        QSaveFile target(destination);
+        if (!source.open(QIODevice::ReadOnly) || !target.open(QIODevice::WriteOnly))
+            return fail(error, QStringLiteral("无法打开工程库进行替换。"));
+        while (!source.atEnd()) {
+            if (cancel && cancel->load()) return fail(error, QStringLiteral("另存已取消。"));
+            const QByteArray block = source.read(1024 * 1024);
+            if (block.isEmpty() || target.write(block) != block.size())
+                return fail(error, QStringLiteral("写入替换工程库失败。"));
+        }
+        if (RoughCutProjectSerializer::mediaSha256(destination, error, cancel) != overwriteHash)
+            return fail(error, QStringLiteral("目标工程已变化，请重新选择并确认。"));
+        if (cancel && cancel->load()) return fail(error, QStringLiteral("另存已取消。"));
+        return target.commit() || fail(error, QStringLiteral("无法替换目标工程库：%1").arg(target.errorString()));
+    }
     // 先发布不可变资产，再发布数据库；失败时把资产收回临时目录。
     if (!QDir().rename(staging.filePath(QStringLiteral("assets")), destination + QStringLiteral(".assets")))
         return fail(error, QStringLiteral("无法发布备份资产。"));

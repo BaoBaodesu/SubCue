@@ -41,6 +41,99 @@ bool pcm24Mono48k(const QString &path)
 class VoicePackageRealTests final : public QObject {
     Q_OBJECT
 private slots:
+    void quickVoiceEndToEndWhenRequested()
+    {
+        const auto requested = qEnvironmentVariable("SUBCUE_QUICK_VOICE_REAL_OUTPUT");
+        if (requested.isEmpty()) QSKIP("真实快配验收须设置独立输出目录。");
+        const QDir output(QDir(requested).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        QVERIFY(QDir().mkpath(output.path()));
+        const auto python = QStringLiteral("E:/AIModels/TTS/.venv/Scripts/python.exe");
+        const auto model = QStringLiteral("E:/AIModels/TTS/models/Qwen3-TTS/Qwen3-TTS-12Hz-0.6B-Base");
+        const auto reference = QDir(QString::fromUtf8(SUBCUE_SOURCE_DIR)).filePath(QStringLiteral("out/validation/voice-p3-20261013/speaker-2-B.wav"));
+        QTemporaryDir directory;
+        ApplicationContext context(directory.filePath(QStringLiteral("settings.json")), directory.filePath(QStringLiteral("credentials.dat")), AudioDeviceKind::Virtual);
+        context.settings.insert(QStringLiteral("asrProvider"), QStringLiteral("dashscope"));
+        AppController editor(&context);
+        RoughCutController roughCut(&context);
+        ProjectSession project(&context, &editor, &roughCut);
+        VoiceStudioController manuscript(&context, &project);
+        project.newProject();
+        ProjectSession draft(&context, nullptr, nullptr);
+        VoiceStudioController quick(&context, &draft);
+        TtsTaskController tasks(&context, &draft);
+        quick.setTasks(&tasks);
+        quick.setAutoAdopt(true);
+        QVERIFY(draft.openVoiceDraft());
+        VoiceCreationController creation(&context, &project, directory.filePath(QStringLiteral("voices.sqlite")));
+        creation.begin();
+        creation.prepareSamples({QUrl::fromLocalFile(reference)}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 30000);
+        creation.analyze();
+        QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 30000);
+        QVERIFY(creation.promptIndex() >= 0);
+        creation.confirmTranscript(creation.promptIndex(), QStringLiteral("感觉耗电耗得更快了"), QStringLiteral("Chinese"));
+        creation.generateAudition(QStringLiteral("试听这个音色。"), python, model, QStringLiteral("Chinese"));
+        QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 180000);
+        QVERIFY2(creation.verified(), qPrintable(creation.statusText()));
+        creation.savePackage(QStringLiteral("本地快配音色"));
+        QTRY_VERIFY(!creation.busy());
+        VoicePackageStore library(directory.filePath(QStringLiteral("voices.sqlite")));
+        const auto package = library.packageSnapshot(creation.savedPackageId());
+        QVERIFY(package);
+        quick.setDraftText(QStringLiteral("今天我们去海边。下午风有点大。回家的时候，天已经黑了。"));
+        QCOMPARE(quick.rowCount(), 3);
+        quick.bindVoiceVersion(package->value(QStringLiteral("defaultVersionId")).toString(), QStringLiteral("default"));
+        QTRY_VERIFY(!quick.modifying());
+        QVERIFY2(!quick.defaultVoiceVersionId().isEmpty(), qPrintable(quick.statusText()));
+        QSignalSpy finished(&tasks, &TtsTaskController::finished);
+        quick.generateWhenReady(QStringLiteral("qwen"), python, model, QStringLiteral("invalid"));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 300000);
+        QVERIFY2(finished.first().first().toBool(), qPrintable(tasks.statusText()));
+        QCOMPARE(quick.exportSummary().value(QStringLiteral("missing")).toInt(), 0);
+        QCOMPARE(quick.exportSummary().value(QStringLiteral("stale")).toInt(), 0);
+        AudioPreviewController player(&context, &project);
+        VoiceAudioController quickAudio(&context, &draft, &quick, &player);
+        quickAudio.setActive(true);
+        quickAudio.prepare();
+        QTRY_VERIFY_WITH_TIMEOUT(player.playing(), 30000);
+        quickAudio.stop();
+        const auto quickWav = output.filePath(QStringLiteral("quick.wav"));
+        quickAudio.exportWav(QUrl::fromLocalFile(quickWav));
+        QTRY_VERIFY_WITH_TIMEOUT(!quickAudio.busy(), 30000);
+        QVERIFY2(pcm24Mono48k(quickWav), qPrintable(quickAudio.statusText()));
+        QSignalSpy appended(&manuscript, &VoiceStudioController::quickDraftAppended);
+        manuscript.appendQuickDraft(&quick);
+        QTRY_COMPARE_WITH_TIMEOUT(appended.count(), 1, 30000);
+        QCOMPARE(manuscript.rowCount(), 3);
+        QCOMPARE(ProjectStore(project.storagePath()).jobs().size(), 0);
+        const auto projectUrl = QUrl::fromLocalFile(output.filePath(QStringLiteral("quick-import.subcue-project")));
+        QSignalSpy saved(&project, &ProjectSession::saved);
+        QVERIFY(project.saveProject(projectUrl));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+        QVERIFY2(saved.first().first().toBool(), qPrintable(saved.first().at(2).toString()));
+        quick.clearQuickDraft();
+        QCOMPARE(quick.rowCount(), 0);
+        QSignalSpy opened(&project, &ProjectSession::opened);
+        QVERIFY(project.openProject(projectUrl));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 30000);
+        QVERIFY(opened.first().first().toBool());
+        QCOMPARE(manuscript.rowCount(), 3);
+        QCOMPARE(ProjectStore(project.storagePath()).jobs().size(), 0);
+        QSignalSpy audition(&manuscript, &VoiceStudioController::auditionRequested);
+        manuscript.select(manuscript.segmentIdAt(0));
+        manuscript.auditionSelectedTake();
+        QTRY_COMPARE_WITH_TIMEOUT(audition.count(), 1, 30000);
+        QVERIFY(QFileInfo::exists(audition.first().first().toString()));
+        VoiceAudioController projectAudio(&context, &project, &manuscript, &player);
+        const auto projectWav = output.filePath(QStringLiteral("project.wav"));
+        projectAudio.exportWav(QUrl::fromLocalFile(projectWav));
+        QTRY_VERIFY_WITH_TIMEOUT(!projectAudio.busy(), 30000);
+        QVERIFY2(pcm24Mono48k(projectWav), qPrintable(projectAudio.statusText()));
+        QCOMPARE(AudioQuality::inspect(quickWav)->sha256, AudioQuality::inspect(projectWav)->sha256);
+        draft.shutdown(true);
+        qInfo().noquote() << output.path();
+    }
+
     void realWorkflowWhenRequested()
     {
         const auto requested = qEnvironmentVariable("SUBCUE_VOICE_PACKAGE_REAL_OUTPUT");
@@ -50,7 +143,7 @@ private slots:
         const auto python = QStringLiteral("E:/AIModels/TTS/.venv/Scripts/python.exe");
         const auto model = QStringLiteral("E:/AIModels/TTS/models/Qwen3-TTS/Qwen3-TTS-12Hz-0.6B-Base");
         const auto reference = QDir(QString::fromUtf8(SUBCUE_SOURCE_DIR)).filePath(QStringLiteral("tests/测试音频1/女声/日语/sakikoV2 (94).wav"));
-        const auto referenceText = QStringLiteral("あれがアベムジカの世界だと思われては困ります。私がもっと気にかけるべきでしたわ。いつもの無罪なら、演奏を間違えるはずありませんもの。");
+        const auto referenceText = QStringLiteral("あれがアベムジカの世界だと思われては困ります。私がもっと気にかけるべきでしたわ。いつものむつみなら、演奏を間違えるはずありませんもの。");
         QString error; const auto sourceQuality = AudioQuality::inspect(reference, &error);
         QVERIFY2(sourceQuality, qPrintable(error));
         QTemporaryDir directory;
@@ -61,10 +154,10 @@ private slots:
         ProjectSession session(&context, &editor, &rough); session.newProject();
         VoiceStudioController voice(&context, &session); TtsTaskController tasks(&context, &session); voice.setTasks(&tasks);
         VoiceCreationController creation(&context, &session, directory.filePath(QStringLiteral("voices.sqlite")));
-        creation.begin(); creation.prepareSamples({QUrl::fromLocalFile(reference)}, true);
+        creation.begin(); creation.prepareSamples({QUrl::fromLocalFile(reference)}, false);
         QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 30000); QVERIFY2(!creation.samples().isEmpty(), qPrintable(creation.statusText()));
         creation.analyze(); QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 30000); QVERIFY(creation.promptIndex() >= 0);
-        creation.editTranscript(creation.promptIndex(), referenceText, QStringLiteral("Japanese"));
+        creation.confirmTranscript(creation.promptIndex(), referenceText, QStringLiteral("Japanese"));
         QElapsedTimer creationTimer; creationTimer.start();
         creation.generateAudition(QStringLiteral("这是声音包的真实试听。"), python, model, QStringLiteral("Chinese"));
         QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 180000);

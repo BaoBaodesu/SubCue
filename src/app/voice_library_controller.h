@@ -38,6 +38,7 @@ class VoiceLibraryController final : public QObject {
     Q_PROPERTY(QVariantMap derived READ derived NOTIFY changed)
     Q_PROPERTY(QVariantMap cloudClone READ cloudClone NOTIFY changed)
 public:
+    Q_INVOKABLE void setSynthesisModelId(const QString &modelId) { synthesisModelId_ = modelId; }
     VoiceLibraryController(ApplicationContext *context, ProjectSession *session, QString path = {}, QObject *parent = nullptr);
     ~VoiceLibraryController() override;
     bool previewLoading() const { return previewLoading_; }
@@ -121,6 +122,7 @@ private:
     void submit(std::function<bool(VoiceLibrary &, QString &, QString &)> operation, const QString &successText,
         int profileOffset = -1, int versionOffset = 0, int includeArchived = -1);
     ApplicationContext *context_;
+    QString synthesisModelId_;
     ProjectSession *session_;
     QString path_;
     QString selected_;

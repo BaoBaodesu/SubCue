@@ -29,6 +29,7 @@ ColumnLayout {
     signal useVoice(string versionId, string displayName, string schemeId, string bindingId)
     signal createRequested()
     signal createVersionRequested(string packageId)
+    signal reviewRequested(string versionId)
     signal openEngineSettings()
 
     spacing: 10
@@ -113,7 +114,6 @@ ColumnLayout {
         onAccepted: if (panel.controller) panel.controller.exportPackage(panel.currentPackage.id, selectedFile)
     }
 
-    Label { text: qsTr("自由配音 · Qwen 即时克隆"); color: Theme.text; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
     Label { text: qsTr("声音包保存参考与版本，不包含共享基础模型。试听无需先保存声音。"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
     RowLayout {
         Layout.fillWidth: true
@@ -149,7 +149,10 @@ ColumnLayout {
         enabled: !!panel.currentVersion.id && panel.library && !panel.library.busy
         model: panel.versions.map(function(row) { return qsTr("版本 %1 · %2").arg(row.versionNo).arg((row.metadata.verification && row.metadata.verification.state) || "legacy") })
         currentIndex: panel.versionIndex
-        onActivated: function(index) { panel.versionIndex = index; panel.schemeIndex = -1 }
+        onActivated: function(index) {
+            panel.versionIndex = index
+            panel.schemeIndex = panel.schemes.findIndex(function(row) { return row.id === panel.currentVersion.defaultSchemeId })
+        }
     }
     Label { text: qsTr("参考方案 · 参考语言与输出语言独立"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
     SubComboBox {
@@ -163,6 +166,19 @@ ColumnLayout {
         visible: !!panel.currentScheme.id; Layout.fillWidth: true; maximumLineCount: 3; elide: Text.ElideRight; wrapMode: Text.Wrap
         color: (panel.currentScheme.transcript || "").trim() ? Theme.secondaryText : Theme.warning
         text: (panel.currentScheme.transcript || "").trim() ? panel.currentScheme.transcript : qsTr("此参考方案缺少转写，不能用于 Qwen ICL 克隆。")
+    }
+    RowLayout {
+        visible: !!panel.currentScheme.id
+        Label {
+            color: panel.currentScheme.transcriptConfirmed ? Theme.secondaryText : Theme.warning
+            text: panel.currentScheme.transcriptConfirmed ? qsTr("本片段已核对") : qsTr("本片段待核对")
+        }
+        SubButton {
+            objectName: "reviewVoicePackageReferences"
+            text: qsTr("补核对…")
+            enabled: panel.creation && !panel.creation.busy && !panel.currentPackage.archived
+            onClicked: panel.reviewRequested(panel.currentVersion.id)
+        }
     }
     Label { text: qsTr("试听文本"); color: Theme.secondaryText }
     TextArea {
@@ -181,7 +197,7 @@ ColumnLayout {
         PrimaryButton {
             id: generateFree; objectName: "generateFreeVoice"
             text: panel.creation && panel.creation.busy ? qsTr("正在生成…") : qsTr("生成真实试听")
-            enabled: panel.creation && !panel.creation.busy && !!panel.currentVersion.id && freeText.text.trim() !== "" && !panel.currentPackage.archived
+            enabled: panel.creation && !panel.creation.busy && !!panel.currentScheme.transcriptConfirmed && freeText.text.trim() !== "" && !panel.currentPackage.archived
             onClicked: panel.creation.generateFromVersion(panel.currentVersion, panel.schemeIndex, freeText.text, panel.languageValues[freeLanguage.currentIndex], panel.enginePython, panel.modelDirectory)
         }
         SubButton { text: qsTr("取消"); visible: panel.creation && panel.creation.busy; onClicked: panel.creation.cancel() }

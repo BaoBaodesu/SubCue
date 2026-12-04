@@ -50,11 +50,16 @@ public:
     QString savedPackageId() const { return savedPackageId_; }
 
     Q_INVOKABLE void begin();
+    Q_INVOKABLE void resumeDraft();
+    Q_INVOKABLE void discardDraft();
+    Q_INVOKABLE void setEngine(const QString &engine);
     Q_INVOKABLE void beginVersion(const QString &packageId);
+    Q_INVOKABLE bool beginReferenceReview(const QString &versionId);
     Q_INVOKABLE void prepareSamples(const QList<QUrl> &files, bool split = true);
     Q_INVOKABLE void analyze();
     Q_INVOKABLE void setPrompt(int index);
     Q_INVOKABLE void editTranscript(int index, const QString &text, const QString &language = {});
+    Q_INVOKABLE void confirmTranscript(int index, const QString &text, const QString &language);
     Q_INVOKABLE void generateAudition(const QString &text = {}, const QString &python = {}, const QString &directory = {},
         const QString &language = QStringLiteral("Chinese"));
     Q_INVOKABLE void generateFromVersion(const QVariantMap &version, int schemeIndex, const QString &text,
@@ -71,6 +76,8 @@ signals:
     void packageSaved(const QString &id);
 
 private:
+    QString draftFile() const;
+    void saveDraft();
     void generate(const QVariantMap &sample, const QString &voiceVersionId, const QString &referenceAssetId,
         const QString &text, const QString &language, QJsonObject engineSettings, bool forCreation);
     ApplicationContext *context_;
@@ -89,6 +96,7 @@ private:
     QString targetPackageId_;
     QString savedPackageId_;
     QString workerPath_;
+    QString engine_ = QStringLiteral("qwen");
     std::atomic<bool> cancel_{false};
     quint64 epoch_ = 0;
     bool creating_ = false;

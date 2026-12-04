@@ -106,20 +106,34 @@ bool parseManifest(const QString &path, RoughCutExportRequest *request, QString 
     QString mediaPath = root.value(QStringLiteral("mediaPath")).toString();
     if (QDir::isRelativePath(mediaPath)) mediaPath = QFileInfo(path).absoluteDir().filePath(mediaPath);
     request->mediaPath = QFileInfo(mediaPath).absoluteFilePath();
-    request->frameRateNumerator = root.value(QStringLiteral("frameRate")).toInt(60);
+    const auto frameRate = root.value(QStringLiteral("frameRate"));
+    request->frameRateNumerator = frameRate.toInt(60);
     request->frameRateDenominator = 1;
+    if (frameRate.isString()) {
+        const auto parts = frameRate.toString().split(QLatin1Char('/'));
+        bool validNumerator = false, validDenominator = false;
+        if (parts.size() == 2) {
+            request->frameRateNumerator = parts[0].toInt(&validNumerator);
+            request->frameRateDenominator = parts[1].toInt(&validDenominator);
+        }
+        if (!validNumerator || !validDenominator || request->frameRateNumerator <= 0 || request->frameRateDenominator <= 0) {
+            *errorMessage = QStringLiteral("序列帧率须采用整数或分子/分母。");
+            return false;
+        }
+    }
     for (const QJsonValue &value : root.value(QStringLiteral("clips")).toArray()) {
         const QJsonObject clip = value.toObject();
         request->clips.append({clip.value(QStringLiteral("name")).toString(),
             clip.value(QStringLiteral("sourceStartSample")).toInteger(-1),
             clip.value(QStringLiteral("sourceEndSample")).toInteger(-1)});
     }
-    const ProbeResult probed = MediaProbe::probe(request->mediaPath);
+    const ProbeResult probed = MediaProbe::verifyFrameRate(request->mediaPath, nullptr);
     if (std::holds_alternative<AppError>(probed)) {
         *errorMessage = std::get<AppError>(probed).userMessage();
         return false;
     }
     const MediaInfo &media = std::get<MediaInfo>(probed);
+    request->mediaInfo = media;
     for (const MediaStreamInfo &stream : media.streams) {
         if (stream.index != media.audioStreamIndex) continue;
         request->sampleRate = stream.sampleRate;

@@ -543,8 +543,8 @@ void TimelineTests::splitAtPlayheadAndUndo()
     QCOMPARE(document.count(), 2);
     QCOMPARE(document.subtitles().at(0).end.milliseconds(), 800);
     QCOMPARE(document.subtitles().at(1).start.milliseconds(), 800);
-    QCOMPARE(document.subtitles().at(0).text, QStringLiteral("hello"));
-    QCOMPARE(document.subtitles().at(1).text, QString());
+    QCOMPARE(document.subtitles().at(0).text, QStringLiteral("he"));
+    QCOMPARE(document.subtitles().at(1).text, QStringLiteral("llo"));
     commands.undo();
     QCOMPARE(document.count(), 1);
     QCOMPARE(document.subtitle(QStringLiteral("a"))->end.milliseconds(), 2'000);

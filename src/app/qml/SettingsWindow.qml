@@ -24,7 +24,7 @@ Window {
     }
 
     property var controller
-    property string requestedCategory: "asr"
+    property string requestedCategory: "cloud"
     property string requestedField: ""
     function route(categoryId, fieldId) {
         requestedCategory = categoryId
@@ -61,7 +61,6 @@ Window {
                 property bool storageBusy: false
                 property var storageTargets: []
                 property var localModelStatus: []
-                property bool storageExpanded: true
                 property bool storageLoaded: false
                 property int selectedCategory: 0
                 function applyRoute() {
@@ -111,6 +110,8 @@ Window {
                         "reviewAsrModel": reviewModel.text.trim() || "Fun-ASR-Nano-2512",
                         "fontFamily": fontFamily.text,
                         "fontSize1080p": fontSize.value,
+                        "fontColor": fontColor.text,
+                        "outlineColor": outlineColor.text,
                         "alignment": ["bottom-left", "bottom-center", "bottom-right"][alignment.currentIndex],
                         "bottomMargin1080p": bottomMargin.value,
                         "outputSrt": outputSrt.checked,
@@ -218,6 +219,8 @@ Window {
 
                     fontFamily.loadValue(controller.defaultSetting("fontFamily") || "Microsoft YaHei")
                     fontSize.value = controller.defaultSetting("fontSize1080p") || 52
+                    fontColor.text = controller.defaultSetting("fontColor")
+                    outlineColor.text = controller.defaultSetting("outlineColor")
                     alignment.currentIndex = controller.defaultSetting("alignment") === "bottom-left" ? 0
                         : (controller.defaultSetting("alignment") === "bottom-right" ? 2 : 1)
                     bottomMargin.value = controller.defaultSetting("bottomMargin1080p")
@@ -318,7 +321,7 @@ Window {
                                     spacing: 6
                                     Label { text: "设置"; color: Theme.text; font.bold: true; font.pixelSize: 18; Layout.bottomMargin: 12 }
                                     Repeater {
-                                        model: [{category: 5, name: "AI 服务"}, {category: 0, name: "语音识别与复核"}, {category: 2, name: "AI 配音"}, {category: 3, name: "新工程默认值"}, {category: 4, name: "存储与恢复"}]
+                                        model: [{category: 5, name: qsTr("模型服务")}, {category: 0, name: qsTr("语音识别与复核")}, {category: 2, name: qsTr("AI 配音")}, {category: 3, name: qsTr("新工程默认值")}, {category: 4, name: qsTr("存储与清理")}]
                                         delegate: SubButton {
                                             required property int index
                                             required property var modelData
@@ -402,7 +405,7 @@ Window {
                                     objectName: "modelsRootField"
                                     Layout.fillWidth: true
                                     enabled: true
-                                    placeholderText: "例如 E:\\\\AIModels\\\\ASR\\\\models"
+                                    placeholderText: "例如 E:\\AIModels\\ASR\\models"
                                     onTextEdited: {
                                         modelStatusDelay.restart()
                                     }
@@ -468,9 +471,19 @@ Window {
                                     onActivated: settingsWindow.loadVoiceEngine()
                                 }
                                 FieldLabel { text: "Python" }
-                                SubTextField { id: voicePython; objectName: "settingsVoicePython"; Layout.fillWidth: true; selectByMouse: true; onTextEdited: settingsWindow.updateVoiceEngine() }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    SubTextField { id: voicePython; objectName: "settingsVoicePython"; Layout.fillWidth: true; selectByMouse: true; placeholderText: qsTr("例如推理环境中的可执行文件"); onTextEdited: settingsWindow.updateVoiceEngine() }
+                                    SubButton { text: qsTr("浏览…"); onClicked: voicePythonDialog.open() }
+                                    FileDialog { id: voicePythonDialog; nameFilters: [qsTr("可执行文件 (*.exe)"), qsTr("所有文件 (*)")]; onAccepted: { voicePython.text = controller.localPath(selectedFile); settingsWindow.updateVoiceEngine() } }
+                                }
                                 FieldLabel { text: qsTr("模型／源码目录") }
-                                SubTextField { id: voiceModels; objectName: "settingsVoiceModels"; Layout.fillWidth: true; selectByMouse: true; onTextEdited: settingsWindow.updateVoiceEngine() }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    SubTextField { id: voiceModels; objectName: "settingsVoiceModels"; Layout.fillWidth: true; selectByMouse: true; placeholderText: qsTr("选择包含模型文件的目录"); onTextEdited: settingsWindow.updateVoiceEngine() }
+                                    SubButton { text: qsTr("浏览…"); onClicked: voiceModelsDialog.open() }
+                                    FolderDialog { id: voiceModelsDialog; onAccepted: { voiceModels.text = controller.localPath(selectedFolder); settingsWindow.updateVoiceEngine() } }
+                                }
                                 SubButton { text: qsTr("检查当前环境"); enabled: typeof voiceStudio !== "undefined" && voiceStudio && !voiceStudio.busy && !!voiceEngine.currentValue; onClicked: voiceStudio.checkLocal(voiceEngine.currentValue, voicePython.text, voiceModels.text) }
                                 Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: typeof voiceStudio !== "undefined" && voiceStudio ? voiceStudio.statusText : ""; color: Theme.secondaryText }
                                 SectionTitle { text: qsTr("云端配音"); Layout.columnSpan: 2 }
@@ -488,16 +501,22 @@ Window {
                                 FieldLabel { text: "字体" }
                                 FontPicker { id: fontFamily; objectName: "fontFamilyField"; Layout.fillWidth: true }
                                 Item { Layout.fillWidth: true }
-                                FieldLabel { text: "1080p 字号" }
+                                FieldLabel { text: "字号（1080p）" }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     SubSpinBox { id: fontSize; from: 12; to: 200 }
-                                    Label { text: "底部上抬"; color: Theme.text }
-                                    SubSpinBox { id: bottomMargin; from: 0; to: 500 }
+                                    Label { text: "底边距"; color: Theme.text }
+                                    SubSpinBox { id: bottomMargin; from: 0; to: 600 }
                                 }
                                 Item { Layout.fillWidth: true }
-                                FieldLabel { text: "水平位置" }
+                                FieldLabel { text: "底部对齐" }
                                 SubComboBox { id: alignment; model: ["左对齐", "居中", "右对齐"]; Layout.fillWidth: true }
+                                Item { Layout.fillWidth: true }
+                                FieldLabel { text: "文字色" }
+                                SubTextField { id: fontColor; Layout.fillWidth: true; selectByMouse: true }
+                                Item { Layout.fillWidth: true }
+                                FieldLabel { text: "描边色" }
+                                SubTextField { id: outlineColor; Layout.fillWidth: true; selectByMouse: true }
                                 Item { Layout.fillWidth: true }
                                 FieldLabel { text: "输出格式" }
                                 RowLayout {
@@ -536,24 +555,14 @@ Window {
                                         enabled: !settingsWindow.storageBusy
                                         onClicked: settingsWindow.refreshStorage()
                                     }
-                                    SubButton {
-                                        objectName: "expandStorageButton"
-                                        text: "展开"
-                                        enabled: !settingsWindow.storageExpanded
-                                        onClicked: settingsWindow.storageExpanded = true
-                                    }
-                                    SubButton {
-                                        objectName: "collapseStorageButton"
-                                        text: "折叠"
-                                        enabled: settingsWindow.storageExpanded
-                                        onClicked: settingsWindow.storageExpanded = false
+                                    SubBusyIndicator {
+                                        running: Theme.animationsEnabled && settingsWindow.storageBusy
                                     }
                                 }
                                 ColumnLayout {
                                     Layout.columnSpan: 3
                                     Layout.fillWidth: true
                                     spacing: 8
-                                    visible: settingsWindow.storageExpanded
 
                                     Label {
                                         Layout.fillWidth: true
@@ -707,7 +716,7 @@ Window {
                         modelStatusDelay.stop()
                     }
                 }
-                Dialog {
+                SubDialog {
                     id: unsavedSettings
                     objectName: "unsavedSettingsDialog"
                     title: "保存设置更改？"
@@ -736,7 +745,7 @@ Window {
 
                     onActivated: settingsWindow.save()
                 }
-                Dialog {
+                SubDialog {
                     id: confirmCleanup
                     title: "确认清理"
                     modal: true

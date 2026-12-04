@@ -1,8 +1,11 @@
 #include "project/project_store.h"
 #include "project/project_storage_adapter.h"
 #include "project/project_manager.h"
+#include "roughcut/rough_cut_project.h"
 #include "tts/tts_types.h"
 #include "tts/voice_library.h"
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QTemporaryDir>
@@ -14,6 +17,9 @@
 #include <QtCore/QProcess>
 #include <QtCore/QScopeGuard>
 #include <limits>
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#endif
 
 using namespace subcue;
 
@@ -329,6 +335,7 @@ os._exit(73)
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
             db.setDatabaseName(path); QVERIFY(db.open());
             QSqlQuery query(db);
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE voice_segments")));
             QVERIFY(query.exec(QStringLiteral("DROP TABLE job_details")));
             QVERIFY(query.exec(QStringLiteral("UPDATE project SET schema_version=2")));
             db.close();
@@ -706,6 +713,7 @@ os._exit(73)
             QVERIFY(database.open());
             {
                 QSqlQuery query(database);
+                QVERIFY(query.exec(QStringLiteral("DROP TABLE voice_segments")));
                 QVERIFY(query.exec(QStringLiteral("DROP TABLE assets")));
                 QVERIFY(query.exec(QStringLiteral("UPDATE project SET schema_version=1")));
             }
@@ -847,6 +855,70 @@ os._exit(73)
         QCOMPARE(result.revision, std::optional<qint64>(2));
         QVERIFY(!manager.save(*snapshot, nullptr, nullptr, &result));
         QCOMPARE(result.revision, std::optional<qint64>(2));
+    }
+    void confirmedOverwriteKeepsSourceAndPublishesMatchingAudio()
+    {
+        QTemporaryDir directory;
+        const QString sourcePath = directory.filePath(QStringLiteral("A.subcue-project"));
+        const QString destinationPath = directory.filePath(QStringLiteral("B.subcue-project"));
+        ProjectStore source(sourcePath), destination(destinationPath);
+        QString error;
+        QVERIFY2(source.create(&error), qPrintable(error));
+        QVERIFY2(destination.create(&error), qPrintable(error));
+        for (const auto &entry : {std::pair{&source, QByteArray("new audio")}, std::pair{&destination, QByteArray("old audio")}}) {
+            QFile audio(entry.first == &source ? sourcePath + QStringLiteral(".wav") : destinationPath + QStringLiteral(".wav"));
+            QVERIFY(audio.open(QIODevice::WriteOnly));
+            QCOMPARE(audio.write(entry.second), entry.second.size());
+            audio.close();
+            QVERIFY(entry.first->enqueue(QStringLiteral("job"), {{QStringLiteral("text"), QStringLiteral("旁白")}}));
+            QVERIFY(entry.first->finish(QStringLiteral("job"), QStringLiteral("take"), audio.fileName()));
+        }
+        const auto firstHash = RoughCutProjectSerializer::mediaSha256(destinationPath);
+        QVERIFY(destination.enqueue(QStringLiteral("other-edit"), {{QStringLiteral("text"), QStringLiteral("已修改")}}));
+        const auto confirmedHash = RoughCutProjectSerializer::mediaSha256(destinationPath);
+        const auto sourceHash = RoughCutProjectSerializer::mediaSha256(sourcePath);
+        QVERIFY(firstHash != confirmedHash);
+        QVERIFY(!source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, nullptr, firstHash));
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(destinationPath), confirmedHash);
+        std::atomic<bool> cancelled = true;
+        QVERIFY(!source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, &cancelled, confirmedHash));
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(destinationPath), confirmedHash);
+        QLockFile writer(destinationPath + QStringLiteral(".lock"));
+        QVERIFY(writer.tryLock(0));
+        QVERIFY(!source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, nullptr, confirmedHash));
+        writer.unlock();
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(destinationPath), confirmedHash);
+        const auto originalAudio = destination.resolveAudioPath(destination.history().first().toObject()
+            .value(QStringLiteral("audioPath")).toString());
+        const auto originalAudioHash = RoughCutProjectSerializer::mediaSha256(originalAudio);
+        const auto conflictingName = QString::fromLatin1(QCryptographicHash::hash(QByteArray("new audio"), QCryptographicHash::Sha256).toHex())
+            + QStringLiteral(".asset");
+        QFile conflictingAsset(QDir(destinationPath + QStringLiteral(".assets")).filePath(conflictingName));
+        QVERIFY(conflictingAsset.open(QIODevice::WriteOnly));
+        QVERIFY(conflictingAsset.write("bad data") > 0);
+        conflictingAsset.close();
+        QVERIFY(!source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, nullptr, confirmedHash));
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(destinationPath), confirmedHash);
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(originalAudio), originalAudioHash);
+        QVERIFY(conflictingAsset.remove());
+#ifdef Q_OS_WIN
+        {
+            const auto nativePath = QDir::toNativeSeparators(destinationPath).toStdWString();
+            const auto handle = CreateFileW(nativePath.c_str(), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            QVERIFY(handle != INVALID_HANDLE_VALUE);
+            const auto closeHandle = qScopeGuard([handle] { CloseHandle(handle); });
+            QVERIFY(!source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, nullptr, confirmedHash));
+            QCOMPARE(RoughCutProjectSerializer::mediaSha256(destinationPath), confirmedHash);
+            QCOMPARE(RoughCutProjectSerializer::mediaSha256(originalAudio), originalAudioHash);
+        }
+#endif
+        QVERIFY2(source.backup(destinationPath, &error, ProjectStore::BackupMode::ExternalMediaReferences, nullptr, confirmedHash), qPrintable(error));
+        QCOMPARE(RoughCutProjectSerializer::mediaSha256(sourcePath), sourceHash);
+        QCOMPARE(destination.load()->projectId, source.load()->projectId);
+        QFile published(destination.resolveAudioPath(destination.history().first().toObject().value(QStringLiteral("audioPath")).toString()));
+        QVERIFY(published.open(QIODevice::ReadOnly));
+        QCOMPARE(published.readAll(), QByteArray("new audio"));
     }
     void backupOwnsGeneratedAudio()
     {

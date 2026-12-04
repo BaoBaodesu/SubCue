@@ -47,7 +47,10 @@ void AudioPreviewController::seek(qint64 positionUs)
 {
     if ((!playing_ && !paused_) || !context_->audioDevice) return;
     stoppedPositionUs_ = std::clamp<qint64>(positionUs, 0, durationUs_);
-    context_->audioDevice->pause(); playback_.seek(MediaTime::fromMicroseconds(std::clamp<qint64>(positionUs, 0, durationUs_))); emit changed();
+    context_->audioDevice->pause();
+    playback_.seek(MediaTime::fromMicroseconds(stoppedPositionUs_));
+    if (playing_ && !playback_.isPriming()) context_->audioDevice->resume();
+    emit changed();
 }
 void AudioPreviewController::pause()
 {
@@ -111,6 +114,7 @@ void AudioPreviewController::play(const QString &path, const QString &sha256, qi
             device->setPlaybackRate(1.0); device->pause();
             self->sourcePath_ = path; self->replayPath_ = path; self->replayHash_ = sha256; self->durationUs_ = duration;
             if (startUs > 0) self->playback_.seek(MediaTime::fromMicroseconds(startUs));
+            self->playback_.setOutputGain(self->muted_ ? 0.0f : float(self->volume_));
             self->playback_.setAudioDevice(device, 20); self->playback_.play();
             if (!self->playback_.isPriming()) device->resume();
             self->playing_ = true; self->timer_.start(); self->status_ = device->isHardware()

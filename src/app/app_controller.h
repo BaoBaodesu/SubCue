@@ -16,6 +16,8 @@
 #include "settings/storage_cleaner.h"
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QDateTime>
+#include <QtCore/QHash>
 #include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtCore/QThreadPool>
@@ -186,8 +188,11 @@ public:
     Q_INVOKABLE void importScriptPath(const QString &path);
     Q_INVOKABLE void handleDroppedUrl(const QString &value);
     Q_INVOKABLE void importFiles(const QList<QUrl> &urls);
+    Q_INVOKABLE void importFiles(const QList<QUrl> &urls, bool keepSrtTimes);
+    Q_INVOKABLE bool validateTimedSubtitleImport(const QList<QUrl> &urls);
     Q_INVOKABLE bool canImportFiles(const QList<QUrl> &urls) const;
     Q_INVOKABLE bool validateImportFiles(const QList<QUrl> &urls);
+    Q_INVOKABLE void prepareImportFiles(const QList<QUrl> &urls);
     Q_INVOKABLE bool applySubtitleStyle(const QVariantMap &values);
     Q_INVOKABLE void openProjectFile(int row);
     Q_INVOKABLE void removeProjectFile(int row);
@@ -252,11 +257,9 @@ public:
     Q_INVOKABLE QVariantList asrProviders() const;
     Q_INVOKABLE QVariantList asrModels(const QString &providerId) const;
     Q_INVOKABLE int nextSettingsRequestId();
-    Q_INVOKABLE void testAiConnection(const QString &apiKey = {}, int requestId = 0, bool ignoreSaved = false);
     Q_INVOKABLE void testAsrConnection(const QVariantMap &values, const QString &apiKey = {}, int requestId = 0);
     Q_INVOKABLE bool saveSettings(const QVariantMap &values, const QString &asrApiKey = {},
                                   const QString &aiApiKey = {});
-    Q_INVOKABLE QString aiKeySource(const QString &uiKey = {}, bool ignoreSaved = false) const;
     Q_INVOKABLE QString credentialStatus(const QString &credentialId = QStringLiteral("SubCue/ASR/dashscope")) const;
     Q_INVOKABLE void requestAsrModels(const QString &providerId, const QString &directory, int requestId);
     Q_INVOKABLE QString requestCredentialStatus(const QString &credentialId = QStringLiteral("SubCue/ASR/dashscope"), int requestId = 0);
@@ -298,9 +301,9 @@ signals:
     void cueDraftRequested(const QString &id, const QString &text, qint64 startUs, qint64 endUs);
     void overlapChanged();
     void alignmentPreflightFailed(const QVariantList &issues);
-    void aiConnectionTestFinished(const QVariantMap &result);
     void asrConnectionTestFinished(const QVariantMap &result);
     void exportFinished(bool success, const QString &message, const QStringList &paths);
+    void importFilesPrepared(const QList<QUrl> &urls);
     void storageTargetsReady(const QVariantList &targets);
     void storageCleanupFinished(const QVariantMap &result);
 
@@ -308,6 +311,7 @@ private:
     [[nodiscard]] Project projectSnapshot() const;
     [[nodiscard]] QByteArray projectFingerprint() const;
     void applyProject(const Project &project, const QString &path, bool available);
+    void loadProbedMedia(const QString &path, const MediaInfo &info);
     void rememberProjectFile(const QString &path, const QString &type, qint64 durationMs = 0);
     void setStatus(const QString &text);
     void setBusy(bool value);
@@ -340,7 +344,7 @@ private:
     void invalidateAlignmentEvidence();
     void resetProgress(const QString &title, const QString &message);
     void reportOmniProgress(quint64 generation, int completed, int total, const QString &message);
-    [[nodiscard]] bool isMediaPath(const QString &path) const;
+    [[nodiscard]] static bool isMediaPath(const QString &path);
     [[nodiscard]] int activeRow() const;
     [[nodiscard]] bool setTimingMs(int row, qint64 startMs, qint64 endMs);
     [[nodiscard]] std::pair<int, int> rowsAroundPlayhead() const;
@@ -379,6 +383,19 @@ private:
     int settingsRequestId_ = 0;
     IAsrService *asrOverride_ = nullptr;
     IAiProvider *aiOverride_ = nullptr;
+    struct PreparedMedia {
+        MediaInfo info;
+        qint64 bytes = 0;
+        QDateTime modified;
+    };
+    struct PreparedImport {
+        QList<QUrl> urls;
+        QHash<QString, PreparedMedia> media;
+        QString error;
+    };
+    static PreparedImport probeImport(const QList<QUrl> &urls, const QStringList &paths, const std::atomic<bool> *cancel);
+    std::shared_ptr<std::atomic<bool>> importCancel_;
+    PreparedImport preparedImport_;
     MediaInfo mediaInfo_;
     QStringList lastOutputPaths_;
     QVariantList projectFiles_;

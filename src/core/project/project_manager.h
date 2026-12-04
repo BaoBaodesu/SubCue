@@ -17,6 +17,9 @@ public:
     [[nodiscard]] std::optional<ProjectStorageAdapter::Snapshot> open(
         const QString &path, ProjectStorageAdapter::Format format, QString *error, const QByteArray &expectedVersion,
         bool recoverTasks = false, int *recoveredTasks = nullptr);
+    [[nodiscard]] std::optional<ProjectStorageAdapter::Snapshot> open(
+        const QString &path, ProjectStorageAdapter::Format format, QString *error, const QByteArray &expectedVersion,
+        bool recoverTasks, int *recoveredTasks, std::unique_ptr<QLockFile> heldLock);
     [[nodiscard]] std::optional<ProjectStorageAdapter::Snapshot> restore(
         const QString &source, const QString &destination, QString *error = nullptr,
         ProjectStore::BackupMode mode = ProjectStore::BackupMode::ExternalMediaReferences,

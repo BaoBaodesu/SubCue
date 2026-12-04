@@ -293,7 +293,7 @@ void PackagingTests::aboutWindowDocumentsFfmpegLgpl()
     QVERIFY(!source.contains(QStringLiteral("ffmpeg.exe")));
     QVERIFY(!source.contains(QStringLiteral("python.exe")));
 
-    QFile mainFile(QDir(QString::fromUtf8(SUBCUE_SOURCE_DIR)).filePath(QStringLiteral("src/app/qml/Main.qml")));
+    QFile mainFile(QDir(QString::fromUtf8(SUBCUE_SOURCE_DIR)).filePath(QStringLiteral("src/app/qml/SubtitleWorkspace.qml")));
     QVERIFY(mainFile.open(QIODevice::ReadOnly | QIODevice::Text));
     const QString mainSource = QString::fromUtf8(mainFile.readAll());
     QVERIFY(mainSource.contains(QStringLiteral("openAbout")));

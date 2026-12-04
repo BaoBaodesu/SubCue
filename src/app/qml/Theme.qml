@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 
 QtObject {
+    readonly property bool animationsEnabled: typeof nativeTheme === "undefined" || !nativeTheme || nativeTheme.animationsEnabled !== false
     // ── 基础背景 ──────────────────────────────────────────────
     readonly property color background: "#15171C"       // AppBackground
     readonly property color titleBar: "#1B1E24"         // 原生标题栏 Caption Color

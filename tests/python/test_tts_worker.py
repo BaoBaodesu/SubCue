@@ -78,7 +78,7 @@ class TtsWorkerTests(unittest.TestCase):
 
         for phase in ('load', 'reference', 'generate', 'write', 'success'):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as root:
-                events, resources, calls, released = [], [], [], []
+                events, resources, calls, prompt_calls, released = [], [], [], [], []
                 def tracked(value):
                     resources.append(weakref.ref(value))
                     return value
@@ -93,6 +93,7 @@ class TtsWorkerTests(unittest.TestCase):
                         if phase == 'load': raise RuntimeError('fixture load failure')
                         return tracked(Model())
                     def create_voice_clone_prompt(self, **kwargs):
+                        prompt_calls.append({key: value for key, value in kwargs.items() if key != 'ref_audio'})
                         if phase == 'reference': raise ValueError('fixture reference failure')
                         return [tracked(Buffer())]
                     def generate_voice_clone(self, **kwargs):
@@ -133,6 +134,13 @@ class TtsWorkerTests(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertIs(calls[0]['do_sample'], False)
                     self.assertEqual(calls[0]['repetition_penalty'], 1.15)
+                    self.assertEqual(results[0]['diagnostics']['cloneMode'], 'icl')
+                    self.assertEqual(results[1]['diagnostics']['cloneMode'], 'x_vector_only')
+                    self.assertEqual(results[2]['diagnostics']['cloneMode'], 'x_vector_only')
+                    self.assertEqual(prompt_calls, [
+                        {'ref_text': '审核文本', 'x_vector_only_mode': False},
+                        {'ref_text': None, 'x_vector_only_mode': True},
+                    ])
                     for call in calls[1:]:
                         self.assertNotIn('do_sample', call)
                         self.assertNotIn('repetition_penalty', call)
@@ -190,12 +198,16 @@ class TtsWorkerTests(unittest.TestCase):
             ref_text: str
 
         with tempfile.TemporaryDirectory() as root:
-            job = self.job(referenceText='日文の参考', referenceLanguage='Japanese', referenceSha256='12' * 32)
+            job = self.job(language='Japanese', referenceText='日文の参考', referenceLanguage='Japanese', referenceSha256='12' * 32)
+            cross_job = self.job(language='Chinese', referenceText='日文の参考', referenceLanguage='Japanese', referenceSha256='12' * 32)
             session = {'diskCache': Path(root), 'checked': {'modelVersion': 'fixture-model'},
                        'model': SimpleNamespace(model=SimpleNamespace(device='cpu')), 'promptType': Prompt}
             key = worker.prompt_cache_key(job, 'fixture-model')
+            cross_key = worker.prompt_cache_key(cross_job, 'fixture-model')
+            self.assertNotEqual(key, cross_key)
             self.assertNotEqual(key, worker.prompt_cache_key(job, 'other-model'))
             self.assertNotEqual(key, worker.prompt_cache_key(dict(job, referenceText='変更'), 'fixture-model'))
+            self.assertEqual(cross_key, worker.prompt_cache_key(dict(cross_job, referenceText='変更'), 'fixture-model'))
             item = Prompt(torch.tensor([[1, 2], [3, 4]], dtype=torch.int64),
                           torch.tensor([0.25, -0.5], dtype=torch.float32), False, True, job['referenceText'])
             self.assertTrue(worker.save_cached_prompt(session, key, job, [item]))
@@ -203,7 +215,17 @@ class TtsWorkerTests(unittest.TestCase):
             self.assertIsNotNone(restored)
             self.assertEqual(restored[0].ref_code.tolist(), [[1, 2], [3, 4]])
             self.assertEqual(restored[0].ref_text, job['referenceText'])
+            cross_item = Prompt(None, torch.tensor([0.25, -0.5], dtype=torch.float32), True, False, None)
+            self.assertTrue(worker.save_cached_prompt(session, cross_key, cross_job, [cross_item]))
+            restored_cross = worker.load_cached_prompt(session, cross_job)
+            self.assertIsNotNone(restored_cross)
+            self.assertIsNone(restored_cross[0].ref_code)
+            self.assertIsNone(restored_cross[0].ref_text)
+            self.assertTrue(restored_cross[0].x_vector_only_mode)
+            self.assertFalse(restored_cross[0].icl_mode)
+            self.assertEqual(restored_cross[0].ref_spk_embedding.tolist(), [0.25, -0.5])
             self.assertTrue((Path(root) / (key + '.safetensors')).is_file())
+            self.assertTrue((Path(root) / (cross_key + '.safetensors')).is_file())
             self.assertFalse(list(Path(root).glob('*.pt')))
             (Path(root) / (key + '.safetensors')).write_bytes(b'not a tensor file or pickle')
             self.assertIsNone(worker.load_cached_prompt(session, job))

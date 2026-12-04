@@ -4,6 +4,7 @@ import QtQuick.Controls
 // 深色数字输入框：统一输入底色与上下箭头状态。
 SpinBox {
     id: control
+    editable: true
     implicitHeight: 28
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontSize

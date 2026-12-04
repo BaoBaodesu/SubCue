@@ -5,6 +5,7 @@
 #include "voice_creation_controller.h"
 #include "voice_library_controller.h"
 #include "voice_package_controller.h"
+#include "tts/reference_samples.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryDir>
@@ -61,6 +62,70 @@ private slots:
         QCOMPARE(withNewVersion->value(QStringLiteral("defaultVersionId")).toString(), version.value(QStringLiteral("id")).toString());
         QVERIFY(withNewVersion->value(QStringLiteral("versions")).toArray().last().toObject().value(QStringLiteral("id")).toString() != version.value(QStringLiteral("id")).toString());
         creation.cancelAndWait();
+    }
+
+    void perClipConfirmationPersistsInNewVersion()
+    {
+        QTemporaryDir directory;
+        const auto path = directory.filePath(QStringLiteral("voices.sqlite"));
+        ApplicationContext context(directory.filePath(QStringLiteral("settings.json")), directory.filePath(QStringLiteral("credentials.dat")));
+        context.settings.insert(QStringLiteral("asrProvider"), QStringLiteral("dashscope"));
+        AppController editor(&context); RoughCutController rough(&context);
+        ProjectSession session(&context, &editor, &rough); session.newProject();
+        VoiceCreationController creation(&context, &session, path);
+        creation.begin();
+        const auto secondReference = QFileInfo(media()).dir().filePath(QStringLiteral("cfr_av.mp4"));
+        creation.prepareSamples({QUrl::fromLocalFile(media()), QUrl::fromLocalFile(secondReference)}, false);
+        QTRY_VERIFY(!creation.busy());
+        QCOMPARE(creation.samples().size(), 2);
+        creation.analyze(); QTRY_VERIFY(!creation.busy());
+        creation.savePackage(QStringLiteral("旧声音包"), true); QTRY_VERIFY(!creation.busy());
+        VoicePackageStore store(path);
+        const auto package = store.packageSnapshot(creation.savedPackageId());
+        QVERIFY(package);
+        const auto oldVersion = package->value(QStringLiteral("versions")).toArray().first().toObject();
+        const auto oldId = oldVersion.value(QStringLiteral("id")).toString();
+        QVERIFY(QDir().rmdir(directory.filePath(QStringLiteral("voice-creation"))));
+        QVERIFY(creation.beginReferenceReview(oldId));
+        QVERIFY(!creation.statusIsWarning());
+        QVERIFY(QFileInfo(directory.filePath(QStringLiteral("voice-creation/draft.json"))).isFile());
+        QTRY_VERIFY(!creation.busy());
+        QVERIFY(!creation.canAudition());
+        const auto chinese = QStringLiteral("Chinese");
+        const auto japanese = QStringLiteral("Japanese");
+        creation.confirmTranscript(0, QStringLiteral("第一段"), chinese);
+        QVERIFY(!creation.canAudition());
+        creation.confirmTranscript(1, QStringLiteral("第二段"), chinese);
+        QVERIFY(creation.canAudition());
+        creation.editTranscript(1, QStringLiteral("第二段"), japanese);
+        QVERIFY(!creation.canAudition());
+        creation.confirmTranscript(1, QStringLiteral("第二段"), chinese);
+        QVERIFY(creation.canAudition());
+        creation.cancelAndWait();
+        creation.resumeDraft();
+        QVERIFY(creation.canAudition());
+        creation.savePackage(QStringLiteral("补核对"), true); QTRY_VERIFY(!creation.busy());
+        const auto id = creation.savedPackageId();
+        QVERIFY2(!id.isEmpty(), qPrintable(creation.statusText()));
+        const auto updated = store.packageSnapshot(id);
+        QVERIFY(updated);
+        QCOMPARE(updated->value(QStringLiteral("defaultVersionId")).toString(), oldId);
+        const auto versions = updated->value(QStringLiteral("versions")).toArray();
+        QCOMPARE(versions.size(), 2);
+        for (const auto &versionValue : versions) {
+            const auto version = versionValue.toObject();
+            const bool expected = version.value(QStringLiteral("id")).toString() != oldId;
+            const auto schemes = version.value(QStringLiteral("schemes")).toArray();
+            QCOMPARE(schemes.size(), 2);
+            for (const auto &schemeValue : schemes) {
+                auto scheme = schemeValue.toObject();
+                const auto asset = scheme.value(QStringLiteral("assets")).toArray().first().toObject();
+                QCOMPARE(scheme.value(QStringLiteral("transcriptConfirmed")).toBool(), expected);
+                QCOMPARE(ReferenceSamples::transcriptConfirmed(scheme, asset), expected);
+                scheme.insert(QStringLiteral("transcript"), QStringLiteral("改过的转写"));
+                QVERIFY(!ReferenceSamples::transcriptConfirmed(scheme, asset));
+            }
+        }
     }
 
     void refreshReadsCommittedPackages()

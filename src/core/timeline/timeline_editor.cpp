@@ -1,6 +1,7 @@
 #include "timeline/timeline_editor.h"
 
 #include <QtCore/QVector>
+#include <QtCore/QTextBoundaryFinder>
 
 #include <algorithm>
 #include <cmath>
@@ -242,7 +243,23 @@ bool TimelineEditor::splitAtPlayhead(const QString &id)
         || cue->end.microseconds() - playhead < kMinCueUs) {
         return false;
     }
-    return commands_->split(id, viewport_->playhead(), cue->text, QString());
+    const QString text = cue->text.trimmed();
+    const double fraction = double(playhead - cue->start.microseconds())
+        / double(cue->end.microseconds() - cue->start.microseconds());
+    const auto target = qRound64(fraction * double(text.size()));
+    qsizetype split = 0;
+    qint64 distance = text.size();
+    QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, text);
+    for (auto index = boundaries.toNextBoundary(); index > 0 && index < text.size(); index = boundaries.toNextBoundary()) {
+        const bool nearWord = text.at(index - 1).isSpace() || text.at(index).isSpace() || text.at(index - 1).isPunct();
+        const qint64 candidate = qAbs(index - target) * 2 + (nearWord ? 0 : 1);
+        if (split == 0 || candidate < distance) {
+            split = index;
+            distance = candidate;
+        }
+    }
+    if (split == 0) return false;
+    return commands_->split(id, viewport_->playhead(), text.left(split).trimmed(), text.mid(split).trimmed());
 }
 
 bool TimelineEditor::joinAroundPlayhead()

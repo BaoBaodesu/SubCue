@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Window {
     id: aboutWindow
     objectName: "aboutWindow"
+    Shortcut { sequence: "Escape"; enabled: aboutWindow.visible; onActivated: aboutWindow.hide() }
     width: 520
     height: 420
     minimumWidth: 480
@@ -60,7 +61,7 @@ Window {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: Theme.text
-                text: qsTr("自动字幕打轴工具。本程序动态链接 Qt（LGPLv3）与 FFmpeg（LGPLv2.1）。FFmpeg 库保留原名，不包含 GPL/nonfree 编码器。")
+                text: qsTr("SubCue 提供字幕编辑、自动粗剪和 AI 配音。本程序动态链接 Qt（LGPLv3）与 FFmpeg（LGPLv2.1）。FFmpeg 库保留原名，不包含 GPL/nonfree 编码器。")
             }
             Label {
                 Layout.fillWidth: true

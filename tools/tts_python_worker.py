@@ -86,7 +86,7 @@ def preflight(directory):
     for file in required:
         manifest[file]['sha256'] = digest(root / file)
     profile = {'attention': 'sdpa', 'talkerPrecision': 'bf16-if-supported-else-fp16', 'tokenizerPrecision': 'float32', 'nonStreamingMode': False,
-               'chineseTalkerDoSample': False, 'chineseRepetitionPenalty': 1.15}
+               'chineseTalkerDoSample': False, 'chineseRepetitionPenalty': 1.15, 'crossLanguageXVectorOnly': True}
     identity = hashlib.sha256(json.dumps({'files': manifest, 'packages': packages, 'profile': profile}, sort_keys=True).encode()).hexdigest()
     return {'modelType': 'base', 'packages': packages, 'weightsLoaded': False, 'manifest': manifest,
             'modelVersion': 'sha256:' + identity, 'offline': True, 'inferenceProfile': profile, 'languages': ['Chinese', 'English', 'Japanese']}
@@ -160,11 +160,18 @@ def mock_audio(path, simulation):
     return {'sampleRate': rate, 'channels': 1, 'sampleCount': count}
 
 
+def is_cross_language(job):
+    # 跨语种克隆时若继续走 ICL 续写，会把参考语种的声学码本与文本直接拼入前文，导致目标语种带明显参考语种口音。
+    return job.get('referenceLanguage', 'Chinese') != job.get('language', 'Chinese')
+
+
 def prompt_cache_key(job, model_version):
+    x_vector_only = is_cross_language(job)
     identity = {'format': 'subcue-qwen-prompt-v1', 'modelVersion': model_version,
-                'referenceSha256': job['referenceSha256'], 'referenceText': job['referenceText'],
+                'referenceSha256': job['referenceSha256'],
+                'referenceText': '' if x_vector_only else job['referenceText'],
                 'referenceLanguage': job.get('referenceLanguage', 'Chinese'),
-                'processing': {'inputDtype': 'float32', 'xVectorOnly': False, 'icl': True}}
+                'processing': {'inputDtype': 'float32', 'xVectorOnly': x_vector_only, 'icl': not x_vector_only}}
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
 
@@ -184,13 +191,19 @@ def save_cached_prompt(session, key, job, items):
     tensors_path = root / (key + '.safetensors')
     metadata_path = root / (key + '.json')
     try:
-        if len(items) != 1 or items[0].x_vector_only_mode or not items[0].icl_mode:
+        x_vector_only = is_cross_language(job)
+        if len(items) != 1 or bool(items[0].x_vector_only_mode) != x_vector_only or bool(items[0].icl_mode) != (not x_vector_only):
             return False
         root.mkdir(parents=True, exist_ok=True)
         item = items[0]
-        arrays = {'ref_code': prompt_tensor(item.ref_code), 'ref_spk_embedding': prompt_tensor(item.ref_spk_embedding)}
-        if arrays['ref_code'].ndim not in (1, 2) or arrays['ref_spk_embedding'].ndim != 1:
-            raise ValueError('Qwen 参考特征形状不受支持。')
+        if x_vector_only:
+            arrays = {'ref_spk_embedding': prompt_tensor(item.ref_spk_embedding)}
+            if arrays['ref_spk_embedding'].ndim != 1:
+                raise ValueError('Qwen 参考特征形状不受支持。')
+        else:
+            arrays = {'ref_code': prompt_tensor(item.ref_code), 'ref_spk_embedding': prompt_tensor(item.ref_spk_embedding)}
+            if arrays['ref_code'].ndim not in (1, 2) or arrays['ref_spk_embedding'].ndim != 1:
+                raise ValueError('Qwen 参考特征形状不受支持。')
         from safetensors.numpy import save_file
         descriptor, temporary = tempfile.mkstemp(prefix='.prompt-', suffix='.safetensors', dir=root)
         os.close(descriptor)
@@ -205,7 +218,8 @@ def save_cached_prompt(session, key, job, items):
         metadata = {'format': 'subcue-qwen-prompt-v1', 'key': key,
                     'modelVersion': session['checked']['modelVersion'],
                     'referenceSha256': job['referenceSha256'],
-                    'referenceText': item.ref_text, 'xVectorOnlyMode': False, 'iclMode': True,
+                    'referenceText': '' if x_vector_only else item.ref_text,
+                    'xVectorOnlyMode': x_vector_only, 'iclMode': not x_vector_only,
                     'tensorSha256': digest(tensors_path)}
         descriptor, temporary = tempfile.mkstemp(prefix='.prompt-', suffix='.json', dir=root)
         with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
@@ -231,6 +245,7 @@ def save_cached_prompt(session, key, job, items):
 
 def load_cached_prompt(session, job):
     key = prompt_cache_key(job, session['checked']['modelVersion'])
+    x_vector_only = is_cross_language(job)
     root = session['diskCache']
     tensors_path = root / (key + '.safetensors')
     metadata_path = root / (key + '.json')
@@ -241,22 +256,25 @@ def load_cached_prompt(session, job):
                 or metadata_path.stat().st_size > 64 * 1024 or tensors_path.stat().st_size > 64 * 1024 * 1024):
             raise ValueError('Qwen 缓存路径或大小无效。')
         metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+        expected_ref_text = '' if x_vector_only else job['referenceText']
         if (metadata.get('format') != 'subcue-qwen-prompt-v1' or metadata.get('key') != key
                 or metadata.get('modelVersion') != session['checked']['modelVersion']
                 or metadata.get('referenceSha256') != job['referenceSha256']
-                or metadata.get('referenceText') != job['referenceText']
-                or metadata.get('xVectorOnlyMode') is not False or metadata.get('iclMode') is not True
+                or metadata.get('referenceText') != expected_ref_text
+                or metadata.get('xVectorOnlyMode') is not x_vector_only
+                or metadata.get('iclMode') is not (not x_vector_only)
                 or metadata.get('tensorSha256') != digest(tensors_path)):
             raise ValueError('Qwen 缓存身份或完整性不匹配。')
         from safetensors.numpy import load_file
         import numpy as np
         arrays = load_file(str(tensors_path))
-        if set(arrays) != {'ref_code', 'ref_spk_embedding'}:
+        expected_keys = {'ref_spk_embedding'} if x_vector_only else {'ref_code', 'ref_spk_embedding'}
+        if set(arrays) != expected_keys:
             raise ValueError('Qwen 缓存字段不匹配。')
         for array in arrays.values():
             if not array.size or not np.isfinite(array).all():
                 raise ValueError('Qwen 缓存张量无效。')
-        if arrays['ref_code'].ndim not in (1, 2) or arrays['ref_spk_embedding'].ndim != 1:
+        if (not x_vector_only and arrays['ref_code'].ndim not in (1, 2)) or arrays['ref_spk_embedding'].ndim != 1:
             raise ValueError('Qwen 缓存张量形状无效。')
         import torch
         prompt_type = session.get('promptType')
@@ -265,9 +283,13 @@ def load_cached_prompt(session, job):
             prompt_type = VoiceClonePromptItem
             session['promptType'] = prompt_type
         device = session['model'].model.device
-        item = prompt_type(ref_code=torch.from_numpy(arrays['ref_code'].copy()).to(device),
+        item = prompt_type(
+            ref_code=None if x_vector_only else torch.from_numpy(arrays['ref_code'].copy()).to(device),
             ref_spk_embedding=torch.from_numpy(arrays['ref_spk_embedding'].copy()).to(device),
-            x_vector_only_mode=False, icl_mode=True, ref_text=job['referenceText'])
+            x_vector_only_mode=x_vector_only,
+            icl_mode=not x_vector_only,
+            ref_text=None if x_vector_only else job['referenceText'],
+        )
         metadata_path.touch()
         tensors_path.touch()
         return [item]
@@ -365,6 +387,7 @@ def batch(request, session=None):
                     writer = lambda path: mock_audio(path, simulation)
                 else:
                     with contextlib.redirect_stdout(sys.stderr):
+                        x_vector_only = is_cross_language(job)
                         key = prompt_cache_key(job, checked['modelVersion'])
                         memory_hit = key in prompts
                         cache_hit = memory_hit
@@ -388,7 +411,11 @@ def batch(request, session=None):
                             reference, reference_rate = sf.read(job['referencePath'], dtype='float32')
                             if reference.ndim != 1 or not np.isfinite(reference).all():
                                 raise ValueError('项目参考必须为可解码的有限单声道音频。')
-                            prompts[key] = model.create_voice_clone_prompt(ref_audio=(reference, reference_rate), ref_text=job['referenceText'])
+                            prompts[key] = model.create_voice_clone_prompt(
+                                ref_audio=(reference, reference_rate),
+                                ref_text=None if x_vector_only else job['referenceText'],
+                                x_vector_only_mode=x_vector_only,
+                            )
                             session['promptType'] = type(prompts[key][0])
                             save_cached_prompt(session, key, job, prompts[key])
                             del reference
@@ -410,6 +437,7 @@ def batch(request, session=None):
                       **specification, 'mock': mock, 'elapsedMs': int((time.monotonic() - started) * 1000),
                       'diagnostics': {} if mock else {'modelVersion': checked['modelVersion'], 'packages': checked['packages'],
                           'language': job['language'], 'referenceLanguage': job.get('referenceLanguage', 'Chinese'),
+                          'cloneMode': 'x_vector_only' if x_vector_only else 'icl',
                           'device': torch.cuda.get_device_name(0), 'dtype': str(model.model.dtype),
                           'tokenizerDtype': str(model.model.speech_tokenizer.model.dtype), 'inferenceProfile': checked['inferenceProfile'],
                           'attention': 'sdpa', 'peakAllocatedBytes': torch.cuda.max_memory_allocated(),

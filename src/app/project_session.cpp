@@ -83,7 +83,18 @@ void releaseRecoveryWorkspace(const QString &path, const QString &root)
 ProjectSession::ProjectSession(ApplicationContext *context, AppController *editor, RoughCutController *roughCut, QObject *parent)
     : QObject(parent), context_(context), editor_(editor), roughCut_(roughCut)
 {
-    Q_ASSERT(context_ && editor_ && roughCut_ && !context_->projectSession);
+    Q_ASSERT(context_ && (bool(editor_) == bool(roughCut_)));
+    if (!editor_) {
+        recoveryIdleTimer_.setSingleShot(true);
+        recoveryIdleTimer_.setInterval(300);
+        connect(&recoveryIdleTimer_, &QTimer::timeout, this, &ProjectSession::saveVoiceDraft);
+        connect(this, &ProjectSession::modifiedChanged, this, [this] {
+            if (active_ && !shuttingDown_ && voice_ && voice_->modified() && !recoveryIdleTimer_.isActive())
+                recoveryIdleTimer_.start();
+        });
+        return;
+    }
+    Q_ASSERT(!context_->projectSession);
     context_->projectSession = this;
     connect(editor_, &AppController::modifiedChanged, this, &ProjectSession::modifiedChanged);
     connect(roughCut_, &RoughCutController::modifiedChanged, this, &ProjectSession::modifiedChanged);
@@ -99,9 +110,59 @@ ProjectSession::ProjectSession(ApplicationContext *context, AppController *edito
             || (tts_ && tts_->busy()) || (library_ && library_->busy()) || (audio_ && audio_->busy())) return;
         const auto destination = pendingSave_;
         const auto module = pendingSaveModule_;
+        const auto overwriteHash = pendingOverwriteHash_;
         cancelPendingSave();
-        saveProject(destination, module);
+        saveProjectImpl(destination, module, overwriteHash);
     });
+}
+
+bool ProjectSession::openVoiceDraft()
+{
+    Q_ASSERT(!editor_);
+    QDir directory(QFileInfo(context_->settingsManager.path()).absoluteDir());
+    path_ = directory.filePath(QStringLiteral("quick-voice/draft.subcue-project"));
+    QString error;
+    if (directory.mkpath(QStringLiteral("quick-voice"))) {
+        draftLock_ = std::make_unique<QLockFile>(path_ + QStringLiteral(".session.lock"));
+        draftLock_->setStaleLockTime(0);
+        if (draftLock_->tryLock(0)) {
+            ProjectStore store(path_);
+            if (QFileInfo::exists(path_) || store.create(&error)) {
+                if (auto snapshot = store.load(&error)) {
+                    if (const auto interrupted = store.recoverJobs(&error)) {
+                        checkpoint_.projectId = snapshot->projectId;
+                        checkpoint_.sessionGeneration = 1;
+                        checkpoint_.data = std::move(*snapshot);
+                        active_ = true;
+                        voice_->reset(voiceSnapshot());
+                        if (*interrupted > 0) status_ = QStringLiteral("上次生成已中断，可继续生成剩余句子。");
+                        emit changed();
+                        return true;
+                    }
+                }
+            }
+        } else error = QStringLiteral("快配草稿正在另一个窗口中使用。");
+    }
+    status_ = error.isEmpty() ? QStringLiteral("无法打开快配草稿目录。") : error;
+    emit statusChanged();
+    return false;
+}
+
+void ProjectSession::saveVoiceDraft()
+{
+    if (editor_ || !active_ || !voice_ || !voice_->modified()) return;
+    auto &snapshot = std::get<ProjectStore::Snapshot>(checkpoint_.data);
+    auto next = snapshot;
+    next.modules.insert(QStringLiteral("voiceStudio"), voice_->snapshot());
+    QString error;
+    if (!ProjectStore(path_).save(next, &error, &next.revision)) {
+        status_ = QStringLiteral("快配草稿保存失败：%1").arg(error);
+        emit statusChanged();
+        if (!shuttingDown_) recoveryIdleTimer_.start(1000);
+        return;
+    }
+    snapshot = std::move(next);
+    voice_->markSaved(voiceSnapshot());
 }
 
 QString ProjectSession::recoveryRoot() const
@@ -161,11 +222,12 @@ void ProjectSession::persistRecovery()
     });
 }
 
-QVariantList ProjectSession::recoverableProjects() const
+namespace {
+QVariantList scanRecoveryProjects(const QDir &root, const std::atomic<bool> *cancel = nullptr)
 {
     QVariantList projects;
-    const QDir root(recoveryRoot());
     for (const auto &info : root.entryInfoList({QStringLiteral("*.json")}, QDir::Files, QDir::Time)) {
+        if (cancel && cancel->load()) break;
         if (info.isSymLink() || info.size() > 180LL * 1024 * 1024) continue;
         QFile file(info.absoluteFilePath()); if (!file.open(QIODevice::ReadOnly)) continue;
         const auto record = QJsonDocument::fromJson(file.readAll()).object();
@@ -175,6 +237,26 @@ QVariantList ProjectSession::recoverableProjects() const
             {QStringLiteral("path"), record.value(QStringLiteral("namedPath")).toString()}, {QStringLiteral("time"), record.value(QStringLiteral("time")).toString()}});
     }
     return projects;
+}
+}
+
+QVariantList ProjectSession::recoverableProjects() const
+{
+    return scanRecoveryProjects(QDir(recoveryRoot()));
+}
+
+void ProjectSession::scanStartupRecovery()
+{
+    if (shuttingDown_ || recoveryScanTask_.isRunning()) return;
+    const QDir root(recoveryRoot());
+    const QPointer<ProjectSession> self(this);
+    recoveryScanTask_ = context_->submitProjectStorage([self, root, cancel = &recoveryScanCancel_] {
+        const auto projects = scanRecoveryProjects(root, cancel);
+        if (cancel->load() || !self) return;
+        QMetaObject::invokeMethod(self.data(), [self, projects] {
+            if (self && !self->shuttingDown_) emit self->startupRecoveryReady(projects);
+        }, Qt::QueuedConnection);
+    });
 }
 
 bool ProjectSession::discardRecovery(const QString &id)
@@ -214,7 +296,7 @@ bool ProjectSession::storageTasksRunning() const
 
 void ProjectSession::cancelPendingSave()
 {
-    saveWaitTimer_.stop(); pendingSave_.clear(); pendingSaveModule_.clear(); emit busyChanged();
+    saveWaitTimer_.stop(); pendingSave_.clear(); pendingSaveModule_.clear(); pendingOverwriteHash_.clear(); emit busyChanged();
 }
 
 ProjectSession::~ProjectSession()
@@ -330,7 +412,7 @@ void ProjectSession::newProject()
     editor_->applyProject(subtitle, {}, false);
     roughCut_->applyProject(roughCut, {}, {}, false);
     if (voice_) voice_->reset(VoiceDocument::empty());
-    status_ = QStringLiteral("未命名工程 · 可直接编辑、配音和导出，保存工程以便下次继续。");
+    status_ = QStringLiteral("可直接编辑、配音和导出，保存工程以便下次继续。");
     emit changed(); emit modifiedChanged(); emit statusChanged();
 }
 
@@ -365,7 +447,9 @@ bool ProjectSession::openPrepared(const QString &path, const QString &requesting
     const auto recovery = std::exchange(recoveryOverlay_, {});
     const auto format = isUnifiedUrl(QUrl::fromLocalFile(path)) || !conversionModule.isEmpty() || restoring
         ? ProjectStorageAdapter::Format::UnifiedSqlite
-        : (requestingModule == QStringLiteral("roughcut") || QFileInfo(path).suffix() == QStringLiteral("subcue-roughcut")
+        : (QFileInfo(path).suffix().compare(QStringLiteral("subcue-roughcut"), Qt::CaseInsensitive) == 0
+            || (requestingModule == QStringLiteral("roughcut")
+                && QFileInfo(path).suffix().compare(QStringLiteral("subcue"), Qt::CaseInsensitive) != 0)
             ? ProjectStorageAdapter::Format::RoughCutSqlite : ProjectStorageAdapter::Format::SubtitleJson);
     task_ = context_->submitProjectStorage([self, cancel, path, requestingModule, conversionModule, source, restoring, format, recovery] {
         if (!self) return;
@@ -482,17 +566,45 @@ bool ProjectSession::saveCurrentProject()
     return !path_.isEmpty() && saveProject(QUrl::fromLocalFile(path_));
 }
 
+bool ProjectSession::needsUnifiedSave() const
+{
+    if (!active_ || unified()) return false;
+    return (legacyModule() == QStringLiteral("subtitle") ? roughCut_->modified() : editor_->modified())
+        || (voice_ && voice_->modified());
+}
+
 bool ProjectSession::saveProject(const QUrl &url, const QString &requestingModule)
+{
+    return saveProjectImpl(url, requestingModule, {});
+}
+
+QString ProjectSession::overwriteVersion(const QUrl &url) const
+{
+    const QString path = url.toLocalFile();
+    if (!QFileInfo(path).isFile() || sameFilePath(storagePath(), path)) return {};
+    return QString::fromLatin1(RoughCutProjectSerializer::mediaSha256(path).toHex());
+}
+
+bool ProjectSession::saveConfirmedCopy(const QUrl &url, const QString &version)
+{
+    const auto hash = QByteArray::fromHex(version.toLatin1());
+    if (hash.size() != 32 || !url.toLocalFile().endsWith(QStringLiteral(".subcue-project"), Qt::CaseInsensitive)
+        || sameFilePath(storagePath(), url.toLocalFile())) return false;
+    return saveProjectImpl(url, {}, hash);
+}
+
+bool ProjectSession::saveProjectImpl(const QUrl &url, const QString &requestingModule, const QByteArray &overwriteHash)
 {
     const QString path = url.toLocalFile();
     if (!active_ || busy_ || shuttingDown_ || path.isEmpty() || savePending()) return false;
     if (editor_->busy() || roughCut_->busy() || (voice_ && voice_->busy()) || (tts_ && tts_->busy())
         || (library_ && library_->busy()) || (audio_ && audio_->busy())) {
-        pendingSave_ = url; pendingSaveModule_ = requestingModule;
+        pendingSave_ = url; pendingSaveModule_ = requestingModule; pendingOverwriteHash_ = overwriteHash;
         status_ = QStringLiteral("等待当前任务完成后保存；可继续编辑或取消等待。");
         emit statusChanged(); emit busyChanged(); saveWaitTimer_.start(); return true;
     }
-    if (!unified()) return saveLegacyProject(path, requestingModule);
+    const bool converting = !unified() && path.endsWith(QStringLiteral(".subcue-project"), Qt::CaseInsensitive);
+    if (!unified() && !converting) return saveLegacyProject(path, requestingModule);
     cancel_ = false;
     emit preparingSave();
     if (cancel_.load()) {
@@ -506,21 +618,35 @@ bool ProjectSession::saveProject(const QUrl &url, const QString &requestingModul
     for (const auto &value : subtitle.state.value(QStringLiteral("assets")).toArray()) inputs.append(value.toObject().value(QStringLiteral("path")).toString());
     if (!safeOutputPath(path, inputs, &error)) { status_ = error; emit statusChanged(); emit saved(false, path, error); return false; }
     if (path_.isEmpty() || !sameFilePath(path_, path)) emit aboutToChange();
-    const auto checkpoint = checkpoint_;
-    const QString original = storagePath();
+    auto checkpoint = checkpoint_;
+    if (converting) {
+        checkpoint.projectId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        checkpoint.data = ProjectStore::Snapshot{checkpoint.projectId, 0, {}};
+        checkpoint.storageVersion.clear();
+    }
+    const QString original = converting ? QString() : storagePath();
     cancel_ = false; setBusy(true, QStringLiteral("正在保存统一工程…"));
     const QPointer<ProjectSession> self(this);
     auto *cancel = &cancel_;
-    task_ = context_->submitProjectStorage([self, cancel, path, original, checkpoint, subtitle, roughCut, voice, requestingModule] {
+    task_ = context_->submitProjectStorage([self, cancel, path, original, checkpoint, subtitle, roughCut, voice, requestingModule, overwriteHash] {
         if (!self) return;
         QString error;
         auto saved = checkpoint;
         bool success = !cancel->load();
         const bool replacing = original.isEmpty() || !sameFilePath(original, path);
+        std::unique_ptr<QLockFile> targetSessionLock;
+        if (success && !overwriteHash.isEmpty()) {
+            const QString canonical = QFileInfo(path).canonicalFilePath();
+            targetSessionLock = std::make_unique<QLockFile>(canonical + QStringLiteral(".session.lock"));
+            targetSessionLock->setStaleLockTime(0);
+            success = !canonical.isEmpty() && targetSessionLock->tryLock(0);
+            if (!success) error = QStringLiteral("目标工程不存在或正在使用，请重新选择。");
+        }
         QTemporaryDir staging(QFileInfo(path).absoluteDir().filePath(QStringLiteral(".subcue-save-project-XXXXXX")));
         QString working = original;
         if (success && replacing) {
-            success = staging.isValid() && !QFileInfo::exists(path) && !QFileInfo::exists(path + QStringLiteral(".assets"));
+            success = staging.isValid() && (!overwriteHash.isEmpty()
+                || (!QFileInfo::exists(path) && !QFileInfo::exists(path + QStringLiteral(".assets"))));
             if (!success) error = QStringLiteral("另存目标已存在或临时目录无法创建，未覆盖目标。");
             working = staging.filePath(QStringLiteral("project.sqlite"));
             if (success) success = original.isEmpty() ? ProjectStore(working).create(checkpoint.projectId, &error)
@@ -549,9 +675,10 @@ bool ProjectSession::saveProject(const QUrl &url, const QString &requestingModul
             }
         }
         if (success && replacing) {
-            success = ProjectStore(working).backup(path, &error, ProjectStore::BackupMode::ExternalMediaReferences, cancel);
+            success = ProjectStore(working).backup(path, &error, ProjectStore::BackupMode::ExternalMediaReferences, cancel, overwriteHash);
             if (success) {
-                const auto opened = self->manager_.open(path, ProjectStorageAdapter::Format::UnifiedSqlite, &error, saved.storageVersion);
+                const auto opened = self->manager_.open(path, ProjectStorageAdapter::Format::UnifiedSqlite, &error,
+                    saved.storageVersion, false, nullptr, std::move(targetSessionLock));
                 success = opened.has_value();
                 if (success) saved = *opened;
             }
@@ -566,13 +693,14 @@ bool ProjectSession::saveProject(const QUrl &url, const QString &requestingModul
             subtitle, roughCut, resolvedSubtitle = std::move(resolvedSubtitle), resolvedRoughCut = std::move(resolvedRoughCut), rebound, bindingError] {
             if (!self || self->shuttingDown_) return;
             if (success) {
+                const auto previousId = self->projectId();
                 self->checkpoint_ = saved; self->path_ = QFileInfo(path).absoluteFilePath();
                 if (self->voice_) self->voice_->markSaved(std::get<ProjectStore::Snapshot>(saved.data).modules.value(QStringLiteral("voiceStudio")).toObject());
                 self->draftLock_.reset();
                 if (self->draftStorage_) self->draftStorage_->setAutoRemove(true);
                 self->draftStorage_.reset();
                 releaseRecoveryWorkspace(self->recoveredStoragePath_, self->recoveryRoot()); self->recoveredStoragePath_.clear();
-                QFile::remove(QDir(self->recoveryRoot()).filePath(self->projectId() + QStringLiteral(".json")));
+                QFile::remove(QDir(self->recoveryRoot()).filePath(previousId + QStringLiteral(".json")));
                 setProjectIdentity(self->editor_->projectData_, self->roughCut_->projectData_, saved.projectId);
                 self->editor_->projectPath_ = self->path_; self->roughCut_->projectPath_ = self->path_;
                 if (rebound) {
@@ -616,7 +744,7 @@ bool ProjectSession::saveLegacyProject(const QString &path, const QString &reque
 {
     const bool subtitle = legacyModule() == QStringLiteral("subtitle");
     if ((!requestingModule.isEmpty() && requestingModule != legacyModule())
-        || (subtitle ? roughCut_->modified() : editor_->modified())) {
+        || needsUnifiedSave()) {
         status_ = QStringLiteral("旧格式只能保存原工作区数据，请先转换为统一工程处理跨区编辑。");
         emit statusChanged(); emit saved(false, path, status_);
         return false;
@@ -712,13 +840,22 @@ void ProjectSession::cancel() { cancelPendingSave(); cancel_ = true; }
 void ProjectSession::shutdown(bool cleanExit)
 {
     if (shuttingDown_) return;
+    if (!editor_) {
+        shuttingDown_ = true;
+        recoveryIdleTimer_.stop();
+        emit aboutToChange();
+        saveVoiceDraft();
+        draftLock_.reset();
+        return;
+    }
     if (!cleanExit) persistRecovery();
     recoveryIdleTimer_.stop(); recoveryDeadlineTimer_.stop();
-    shuttingDown_ = true; cancel_ = true;
+    shuttingDown_ = true; cancel_ = true; recoveryScanCancel_ = true;
     cancelPendingSave();
     emit aboutToChange();
     task_.waitForFinished();
     recoveryTask_.waitForFinished();
+    recoveryScanTask_.waitForFinished();
     manager_.close();
     draftLock_.reset();
     if (cleanExit) {

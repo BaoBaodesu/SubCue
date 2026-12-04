@@ -10,6 +10,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
 #include <QtCore/QUuid>
+#include <QtCore/QUrl>
 #include <QtSql/QSqlDatabase>
 #include <QtSql/QSqlError>
 #include <QtSql/QSqlQuery>
@@ -42,6 +43,17 @@ bool verified(Database &connection, const QJsonObject &account, const QJsonObjec
     QSqlQuery query(connection.db); query.prepare(QStringLiteral("SELECT payload FROM cloud_verifications WHERE id=?"));
     query.addBindValue(model.value(QStringLiteral("id")).toString());
     return query.exec() && query.next() && QJsonDocument::fromJson(query.value(0).toByteArray()).object().value(QStringLiteral("identity")).toString().toLatin1() == verificationIdentity(account, model);
+}
+bool writeVerification(Database &connection, const QJsonObject &account, const QJsonObject &model)
+{
+    QSqlQuery query(connection.db);
+    query.prepare(QStringLiteral("INSERT OR REPLACE INTO cloud_verifications(id,payload) VALUES(?,?)"));
+    query.addBindValue(model.value(QStringLiteral("id")).toString());
+    query.addBindValue(QJsonDocument(QJsonObject{
+        {QStringLiteral("identity"), QString::fromLatin1(verificationIdentity(account, model))},
+        {QStringLiteral("verifiedAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}
+    }).toJson(QJsonDocument::Compact));
+    return query.exec();
 }
 bool validate(const QJsonObject &draft, QString *error);
 QJsonObject read(Database &connection, QString *error)
@@ -96,11 +108,15 @@ bool validate(const QJsonObject &draft, QString *error)
         const auto vendor = row.value(QStringLiteral("vendor")).toString();
         const auto region = row.value(QStringLiteral("region")).toString();
         if (!check(row, {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("vendor"), QStringLiteral("region"),
-                QStringLiteral("notes"), QStringLiteral("enabled"), QStringLiteral("workspace"), QStringLiteral("credentialRef"), QStringLiteral("credentialRevision")})
+                QStringLiteral("notes"), QStringLiteral("enabled"), QStringLiteral("workspace"), QStringLiteral("baseUrl"), QStringLiteral("credentialRef"), QStringLiteral("credentialRevision")})
             || id.isEmpty() || id.size() > 128 || accounts.contains(id) || row.value(QStringLiteral("name")).toString().trimmed().isEmpty()
-            || !QStringList{QStringLiteral("bailian"), QStringLiteral("deepseek"), QStringLiteral("moonshot")}.contains(vendor)
+            || !QStringList{QStringLiteral("bailian"), QStringLiteral("deepseek"), QStringLiteral("moonshot"), QStringLiteral("custom")}.contains(vendor)
             || (vendor == QLatin1String("bailian") ? !QStringList{QStringLiteral("beijing"), QStringLiteral("singapore")}.contains(region) : region != QLatin1String("default")))
             return fail(error, QStringLiteral("云端账号字段、厂商或地域无效"));
+        if (vendor == QLatin1String("custom") && CloudConfigStore::compatibleBaseUrl(row, {}).isEmpty())
+            return fail(error, QStringLiteral("自定义供应商需要有效的 HTTPS 接口地址。"));
+        if (vendor != QLatin1String("custom") && row.contains(QStringLiteral("baseUrl")))
+            return fail(error, QStringLiteral("内置供应商使用固定接口地址。"));
         if (row.contains(QStringLiteral("workspace")) && !row.value(QStringLiteral("workspace")).isString()) return fail(error, QStringLiteral("账号 Workspace 类型无效"));
         if (!row.value(QStringLiteral("workspace")).toString().isEmpty() && !QRegularExpression(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9-]{0,127}$")).match(row.value(QStringLiteral("workspace")).toString()).hasMatch()) return fail(error, QStringLiteral("账号 Workspace 无效"));
         accounts.insert(id);
@@ -195,8 +211,14 @@ bool CloudConfigStore::initialize(const QJsonObject &legacy, QString *error)
             add(QStringLiteral("legacy-asr"), QStringLiteral("原语音识别账号"), QStringLiteral("dashscope-asr"), legacy.value(QStringLiteral("asrModel")).toString(), {}, legacy.value(QStringLiteral("region")).toString(QStringLiteral("beijing")));
             bindings.append(QJsonObject{{QStringLiteral("taskId"), QStringLiteral("speechRecognition")}, {QStringLiteral("target"), QStringLiteral("legacy-asr")}});
         } else bindings.append(QJsonObject{{QStringLiteral("taskId"), QStringLiteral("speechRecognition")}, {QStringLiteral("target"), QStringLiteral("local:") + legacy.value(QStringLiteral("asrProvider")).toString(QStringLiteral("funasr"))}});
-        add(QStringLiteral("legacy-review"), QStringLiteral("原 AI 复核账号"), QStringLiteral("qwen-omni"), QStringLiteral("qwen3.8-omni-flash"), {}, QStringLiteral("beijing"));
-        for (const auto &task : {QStringLiteral("subtitleAudioReview"), QStringLiteral("roughcutAudioReview")}) bindings.append(QJsonObject{{QStringLiteral("taskId"), task}, {QStringLiteral("target"), QStringLiteral("legacy-review")}});
+        if (!legacy.value(QStringLiteral("legacyCloudRetired")).toBool()
+            && (legacy.value(QStringLiteral("omniReviewEnabled")).toBool()
+                || legacy.contains(QStringLiteral("omniReviewModel"))
+                || credentials_->exists(QStringLiteral("SubCue/AIReview/qwen_omni")))) {
+            add(QStringLiteral("legacy-review"), QStringLiteral("原 AI 复核账号"), QStringLiteral("qwen-omni"), QStringLiteral("qwen3.8-omni-flash"), {}, QStringLiteral("beijing"));
+            for (const auto &task : {QStringLiteral("subtitleAudioReview"), QStringLiteral("roughcutAudioReview")})
+                bindings.append(QJsonObject{{QStringLiteral("taskId"), task}, {QStringLiteral("target"), QStringLiteral("legacy-review")}});
+        }
         // 迁移只读取非敏感配置，不导入、比较或恢复旧密钥。
         for (const auto &value : legacy.value(QStringLiteral("ttsConnections")).toArray()) {
             const auto row = value.toObject(); const auto id = QStringLiteral("legacy-tts-") + row.value(QStringLiteral("id")).toString();
@@ -227,6 +249,12 @@ QJsonObject CloudConfigStore::load(QString *error) const
 bool CloudConfigStore::save(QJsonObject draft, qint64 expectedRevision,
     const QMap<QString, CloudSecretChange> &secrets, QString *error)
 {
+    return save(std::move(draft), expectedRevision, secrets, error, {});
+}
+
+bool CloudConfigStore::save(QJsonObject draft, qint64 expectedRevision,
+    const QMap<QString, CloudSecretChange> &secrets, QString *error, const QString &verifiedModelId)
+{
     if (error) error->clear();
     if (!validate(draft, error)) return false;
     QLockFile lock(path_ + QStringLiteral(".cloud.lock"));
@@ -250,6 +278,11 @@ bool CloudConfigStore::save(QJsonObject draft, qint64 expectedRevision,
         if (!previous.isEmpty() && (previous.value(QStringLiteral("vendor")) != row.value(QStringLiteral("vendor")) || previous.value(QStringLiteral("region")) != row.value(QStringLiteral("region")))) {
             rollbackKeys(); return fail(error, QStringLiteral("变更厂商或地域请新建账号，不能继承原密钥"));
         }
+        if (!previous.isEmpty() && previous.value(QStringLiteral("baseUrl")) != row.value(QStringLiteral("baseUrl"))
+            && !previous.value(QStringLiteral("credentialRef")).toString().isEmpty() && change.action == CloudSecretAction::Keep) {
+            rollbackKeys();
+            return fail(error, QStringLiteral("更改接口地址后，请为新地址填写或清除密钥。"));
+        }
         row.insert(QStringLiteral("credentialRef"), previous.value(QStringLiteral("credentialRef")).toString());
         row.insert(QStringLiteral("credentialRevision"), previous.value(QStringLiteral("credentialRevision")).toInteger());
         if (change.action != CloudSecretAction::Keep) {
@@ -269,6 +302,18 @@ bool CloudConfigStore::save(QJsonObject draft, qint64 expectedRevision,
     draft.insert(QStringLiteral("accounts"), accounts);
     if (!connection.db.transaction()) { rollbackKeys(); return fail(error, QStringLiteral("无法开始云端配置事务")); }
     if (!write(connection, draft, error)) { rollbackKeys(); return false; }
+    if (!verifiedModelId.isEmpty()) {
+        QJsonObject model;
+        for (const auto &value : draft.value(QStringLiteral("models")).toArray())
+            if (value.toObject().value(QStringLiteral("id")).toString() == verifiedModelId) model = value.toObject();
+        QJsonObject owner;
+        for (const auto &value : accounts)
+            if (value.toObject().value(QStringLiteral("id")) == model.value(QStringLiteral("accountId"))) owner = value.toObject();
+        if (owner.isEmpty() || !writeVerification(connection, owner, model)) {
+            rollbackKeys();
+            return fail(error, QStringLiteral("无法提交此模型的能力验证。"));
+        }
+    }
     QSqlQuery query(connection.db);
     if (!query.exec(QStringLiteral("UPDATE cloud_meta SET revision=revision+1 WHERE id=1"))) { rollbackKeys(); return fail(error, QStringLiteral("云端配置写入失败")); }
     if (!connection.db.commit()) {
@@ -322,19 +367,52 @@ bool CloudConfigStore::cleanup(QString *error) const
     return true;
 }
 
+QString CloudConfigStore::effectiveWorkspace(const QJsonObject &account, const QJsonObject &model)
+{
+    const auto overrideWorkspace = model.value(QStringLiteral("workspace")).toString().trimmed();
+    return overrideWorkspace.isEmpty() ? account.value(QStringLiteral("workspace")).toString().trimmed() : overrideWorkspace;
+}
+
+QString CloudConfigStore::compatibleBaseUrl(const QJsonObject &account, const QJsonObject &model)
+{
+    const auto vendor = account.value(QStringLiteral("vendor")).toString();
+    if (vendor == QLatin1String("deepseek")) return QStringLiteral("https://api.deepseek.com/v1");
+    if (vendor == QLatin1String("moonshot")) return QStringLiteral("https://api.moonshot.cn/v1");
+    if (vendor == QLatin1String("custom")) {
+        const QUrl url(account.value(QStringLiteral("baseUrl")).toString().trimmed(), QUrl::StrictMode);
+        return url.isValid() && url.scheme() == QLatin1String("https") && !url.host().isEmpty()
+            && url.userInfo().isEmpty() && !url.hasQuery() && !url.hasFragment()
+            ? url.toString(QUrl::FullyEncoded) : QString();
+    }
+    if (vendor != QLatin1String("bailian")) return {};
+    const bool singapore = account.value(QStringLiteral("region")) == QLatin1String("singapore");
+    const auto workspace = effectiveWorkspace(account, model);
+    if (workspace.isEmpty())
+        return singapore ? QStringLiteral("https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
+                         : QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1");
+    if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9-]{0,127}$")).match(workspace).hasMatch()) return {};
+    return QStringLiteral("https://%1.%2.maas.aliyuncs.com/compatible-mode/v1").arg(workspace,
+        singapore ? QStringLiteral("ap-southeast-1") : QStringLiteral("cn-beijing"));
+}
+
 QJsonObject CloudConfigStore::resolveSynthesis(QString *key, QString *error) const
 {
-    const auto snapshot = resolveTask(QStringLiteral("speechSynthesis"), key, error);
+    return resolveSynthesis({}, key, error);
+}
+
+QJsonObject CloudConfigStore::resolveSynthesis(const QString &modelId, QString *key, QString *error) const
+{
+    const auto snapshot = resolveTask(QStringLiteral("speechSynthesis"), modelId, key, error);
     if (snapshot.isEmpty()) return {};
     const auto account = snapshot.value(QStringLiteral("account")).toObject();
-    auto model = snapshot.value(QStringLiteral("model")).toObject();
-    if (model.value(QStringLiteral("workspace")).toString().isEmpty()) model.insert(QStringLiteral("workspace"), account.value(QStringLiteral("workspace")));
+    const auto model = snapshot.value(QStringLiteral("model")).toObject();
+    const auto workspace = effectiveWorkspace(account, model);
     // 仅开放已有价格、协议及结果保护的型号，不能按相似名称猜测兼容性。
     if (account.value(QStringLiteral("vendor")) != QLatin1String("bailian")
         || account.value(QStringLiteral("region")) != QLatin1String("beijing")
         || model.value(QStringLiteral("adapter")) != QLatin1String("qwen-tts")
         || model.value(QStringLiteral("remoteId")) != QLatin1String("qwen-audio-3.1-tts-flash")
-        || model.value(QStringLiteral("workspace")).toString().isEmpty()) {
+        || workspace.isEmpty()) {
         if (key) key->clear();
         fail(error, QStringLiteral("当前仅适配北京 qwen-audio-3.1-tts-flash，请检查 AI 服务中的型号、地域与 Workspace。"));
         return {};
@@ -343,7 +421,7 @@ QJsonObject CloudConfigStore::resolveSynthesis(QString *key, QString *error) con
         {QStringLiteral("cloudModelId"), model.value(QStringLiteral("id"))},
         {QStringLiteral("model"), model.value(QStringLiteral("remoteId"))},
         {QStringLiteral("region"), account.value(QStringLiteral("region"))},
-        {QStringLiteral("businessSpace"), model.value(QStringLiteral("workspace"))}};
+        {QStringLiteral("businessSpace"), workspace}};
 }
 
 bool CloudConfigStore::resolveAsr(QJsonObject *settings, QString *key, QString *error) const
@@ -363,7 +441,7 @@ bool CloudConfigStore::resolveAsr(QJsonObject *settings, QString *key, QString *
         settings->insert(QStringLiteral("cloudAccountId"), account.value(QStringLiteral("id")));
         settings->insert(QStringLiteral("asrModel"), model.value(QStringLiteral("remoteId")));
         settings->insert(QStringLiteral("region"), account.value(QStringLiteral("region")));
-        const auto workspace = model.value(QStringLiteral("workspace")).toString();
+        const auto workspace = effectiveWorkspace(account, model);
         settings->insert(QStringLiteral("asrApiHost"), workspace.isEmpty() ? QString()
             : QStringLiteral("https://%1.%2.maas.aliyuncs.com").arg(workspace,
                 account.value(QStringLiteral("region")).toString() == QLatin1String("singapore")
@@ -380,6 +458,7 @@ bool CloudConfigStore::adaptedModel(const QJsonObject &account, const QJsonObjec
     if (adapter == QLatin1String("compatible-text")) {
         if (vendor == QLatin1String("deepseek")) return QStringList{QStringLiteral("deepseek-chat"), QStringLiteral("deepseek-reasoner")}.contains(remote);
         if (vendor == QLatin1String("moonshot")) return QStringList{QStringLiteral("moonshot-v1-8k"), QStringLiteral("moonshot-v1-32k"), QStringLiteral("moonshot-v1-128k")}.contains(remote);
+        if (vendor != QLatin1String("bailian")) return false;
         return QStringList{QStringLiteral("qwen-plus"), QStringLiteral("qwen-turbo"), QStringLiteral("qwen-max")}.contains(remote);
     }
     if (vendor != QLatin1String("bailian")) return false;
@@ -408,15 +487,18 @@ bool CloudConfigStore::markModelVerified(const QString &modelId, qint64 expected
         const auto model = value.toObject(); if (model.value(QStringLiteral("id")).toString() != modelId) continue;
         for (const auto &owner : state.value(QStringLiteral("accounts")).toArray()) {
             if (owner.toObject().value(QStringLiteral("id")) != model.value(QStringLiteral("accountId"))) continue;
-            QSqlQuery query(connection.db); query.prepare(QStringLiteral("INSERT OR REPLACE INTO cloud_verifications(id,payload) VALUES(?,?)")); query.addBindValue(modelId);
-            query.addBindValue(QJsonDocument(QJsonObject{{QStringLiteral("identity"), QString::fromLatin1(verificationIdentity(owner.toObject(), model))}, {QStringLiteral("verifiedAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}}).toJson(QJsonDocument::Compact));
-            return query.exec() || fail(error, QStringLiteral("无法保存能力验证结果"));
+            return writeVerification(connection, owner.toObject(), model) || fail(error, QStringLiteral("无法保存能力验证结果"));
         }
     }
     return fail(error, QStringLiteral("模型已移除"));
 }
 
 QJsonObject CloudConfigStore::resolveTask(const QString &taskId, QString *key, QString *error) const
+{
+    return resolveTask(taskId, {}, key, error);
+}
+
+QJsonObject CloudConfigStore::resolveTask(const QString &taskId, const QString &modelId, QString *key, QString *error) const
 {
     if (error) error->clear();
     if (key) key->clear();
@@ -426,21 +508,22 @@ QJsonObject CloudConfigStore::resolveTask(const QString &taskId, QString *key, Q
     if (!connection.db.open()) { fail(error, QStringLiteral("无法读取云端配置")); return {}; }
     const auto state = read(connection, error);
     if (state.isEmpty()) return {};
-    QString target;
-    for (const auto &row : state.value(QStringLiteral("bindings")).toArray())
-        if (row.toObject().value(QStringLiteral("taskId")).toString() == taskId) target = row.toObject().value(QStringLiteral("target")).toString();
-    if (target.startsWith(QStringLiteral("local:"))) return QJsonObject{{QStringLiteral("target"), target}, {QStringLiteral("revision"), state.value(QStringLiteral("revision"))}};
+    QString target = modelId;
+    if (target.isEmpty())
+        for (const auto &row : state.value(QStringLiteral("bindings")).toArray())
+            if (row.toObject().value(QStringLiteral("taskId")).toString() == taskId) target = row.toObject().value(QStringLiteral("target")).toString();
+    if (modelId.isEmpty() && target.startsWith(QStringLiteral("local:"))) return QJsonObject{{QStringLiteral("target"), target}, {QStringLiteral("revision"), state.value(QStringLiteral("revision"))}};
     for (const auto &value : state.value(QStringLiteral("models")).toArray()) {
         const auto model = value.toObject();
         if (model.value(QStringLiteral("id")).toString() != target || !model.value(QStringLiteral("enabled")).toBool(true)) continue;
         for (const auto &accountValue : state.value(QStringLiteral("accounts")).toArray()) {
             auto account = accountValue.toObject();
             if (account.value(QStringLiteral("id")) != model.value(QStringLiteral("accountId")) || !account.value(QStringLiteral("enabled")).toBool(true)) continue;
-            if (!adaptedModel(account, model) && !verified(connection, account, model)) {
-                fail(error, QStringLiteral("此模型尚未验证任务能力，请在 AI 服务的模型详情中测试。")); return {};
-            }
             const auto ref = account.value(QStringLiteral("credentialRef")).toString();
             if (ref.isEmpty() || !credentials_ || !key) break;
+            if (!verified(connection, account, model)) {
+                fail(error, QStringLiteral("此模型尚未验证任务能力，请在模型服务中测试。")); return {};
+            }
             *key = credentials_->load(ref, error);
             if (key->isEmpty()) return {};
             account.remove(QStringLiteral("credentialRef"));

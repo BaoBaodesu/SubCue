@@ -113,6 +113,8 @@ private slots:
         window->resize(1366, 768); window->show();
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
+        QVERIFY(router.switchTo(QStringLiteral("voice")));
+        QTRY_VERIFY(findItem(window->contentItem(), QStringLiteral("voiceWorkspace")));
         QTest::qWait(150);
         QSignalSpy auditions(&creation, &VoiceCreationController::auditionRequested);
         const auto click = [&](QQuickItem *item) {
@@ -139,7 +141,7 @@ private slots:
         QTRY_VERIFY(dialog->property("visible").toBool());
         auto *dialogContent = dialog->property("contentItem").value<QQuickItem *>(); QVERIFY(dialogContent);
         const auto reference = QDir(QString::fromUtf8(SUBCUE_SOURCE_DIR)).filePath(QStringLiteral("tests/测试音频1/女声/日语/sakikoV2 (94).wav"));
-        creation.prepareSamples({QUrl::fromLocalFile(reference)}, true);
+        creation.prepareSamples({QUrl::fromLocalFile(reference)}, false);
         QTRY_VERIFY_WITH_TIMEOUT(!creation.busy(), 180000); QVERIFY(!creation.samples().isEmpty());
         QTRY_VERIFY(creation.promptIndex() >= 0);
         const auto automaticSample = creation.samples().at(creation.promptIndex()).toMap();
@@ -147,16 +149,19 @@ private slots:
         QCOMPARE(automaticSample.value(QStringLiteral("referenceLanguage")).toString(), QStringLiteral("Japanese"));
         auto *transcript = findItem(dialogContent, QStringLiteral("voiceReferenceTranscript")); QTRY_VERIFY(transcript);
         QVERIFY(!transcript->property("text").toString().trimmed().isEmpty());
-        const auto referenceText = QStringLiteral("あれがアベムジカの世界だと思われては困ります。私がもっと気にかけるべきでしたわ。いつもの無罪なら、演奏を間違えるはずありませんもの。");
+        const auto referenceText = QStringLiteral("あれがアベムジカの世界だと思われては困ります。私がもっと気にかけるべきでしたわ。いつものむつみなら、演奏を間違えるはずありませんもの。");
         transcript->setProperty("text", referenceText);
         auto *referenceLanguage = findItem(dialogContent, QStringLiteral("voiceReferenceLanguage")); QVERIFY(referenceLanguage);
         referenceLanguage->setProperty("currentIndex", 1);
         QVERIFY(QMetaObject::invokeMethod(referenceLanguage, "activated", Q_ARG(int, 1)));
-        auto *update = findItem(dialogContent, QStringLiteral("updateVoiceTranscript")); QVERIFY(update); click(update);
+        QVERIFY(!creation.canAudition());
+        auto *confirm = findItem(dialogContent, QStringLiteral("confirmVoiceReference"));
+        QTRY_VERIFY(confirm && confirm->isEnabled());
+        click(confirm);
         QTRY_VERIFY(creation.canAudition());
         QCOMPARE(creation.samples().at(creation.promptIndex()).toMap().value(QStringLiteral("referenceLanguage")).toString(), QStringLiteral("Japanese"));
         QCOMPARE(creation.samples().at(creation.promptIndex()).toMap().value(QStringLiteral("transcript")).toString(), referenceText);
-        QTRY_VERIFY(player.playing() || player.loading());
+        QVERIFY(!player.playing() && !player.loading());
         const int creationAuditions = auditions.count();
         auto *generate = findItem(dialogContent, QStringLiteral("generateVoiceAudition")); QVERIFY(generate); click(generate);
         QVERIFY(creation.busy());

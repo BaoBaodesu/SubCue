@@ -5,6 +5,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QVector>
 #include <QtGui/QUndoStack>
+#include <functional>
 
 namespace subcue {
 
@@ -29,6 +30,7 @@ public:
     bool merge(const QString &firstId, const QString &secondId, QString text);
     bool editText(const QString &id, QString text);
     bool replaceMany(QVector<Subtitle> updated, const QString &commandText);
+    void replaceAll(QList<Subtitle> updated, const QString &commandText, std::function<void(bool)> applyState);
 
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();

@@ -23,6 +23,10 @@ NativeTheme::NativeTheme(QObject *parent)
     : QObject(parent)
 {
     // 保留系统标题栏，避免 Windows 10 扩展客户区使用黑色标题文字。
+#ifdef Q_OS_WIN
+    BOOL enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) animationsEnabled_ = enabled != FALSE;
+#endif
 }
 
 void NativeTheme::applyDarkTitleBar(QObject *windowObject, const QColor &caption, const QColor &text,

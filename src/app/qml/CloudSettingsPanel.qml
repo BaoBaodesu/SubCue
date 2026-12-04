@@ -7,6 +7,7 @@ ColumnLayout {
     required property var cloud
     property string accountId: ""
     property string modelId: ""
+    property string testModelId: ""
     property int tab: 0
     property bool detail: false
     property bool adding: false
@@ -19,7 +20,7 @@ ColumnLayout {
     readonly property bool pending: secret.text.length > 0 || (adding && remoteModel.text.length > 0)
     readonly property var account: cloud.accounts.find(row => row.id === accountId) || ({})
     readonly property var selectedModel: cloud.models.find(row => row.id === modelId) || ({})
-    readonly property var vendors: [{id: "bailian", name: "阿里云百炼"}, {id: "deepseek", name: "DeepSeek"}, {id: "moonshot", name: "Moonshot"}]
+    readonly property var vendors: [{id: "bailian", name: "阿里云百炼（北京）"}, {id: "deepseek", name: "DeepSeek"}, {id: "moonshot", name: "Moonshot"}, {id: "custom", name: qsTr("自定义 HTTPS 文本服务")}]
     readonly property var adapters: [{id: "compatible-text", name: "文本"}, {id: "dashscope-asr", name: "语音识别"}, {id: "qwen-omni", name: "音频理解"}, {id: "qwen-tts", name: "语音合成"}]
     readonly property var tasks: [{id: "speechRecognition", name: "语音识别", description: "字幕打轴与粗剪识别共用"}, {id: "subtitleWordMapping", name: "字幕时间映射复核", description: "手动触发，使用文本及词级证据"}, {id: "subtitleAudioReview", name: "字幕听音复核", description: "需要音频输入与结构化结果"}, {id: "roughcutAudioReview", name: "粗剪听音复核", description: "需要音频输入与结构化结果"}, {id: "speechSynthesis", name: "语音合成", description: "需要兼容的 Workspace 与音色"}]
     readonly property var filteredAccounts: cloud.accounts.filter(row => (row.name + " " + row.vendor).toLowerCase().includes(query))
@@ -35,7 +36,7 @@ ColumnLayout {
         Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText; font.pixelSize: 12
         color: result.state === "failed" ? Theme.error : result.state === "passed" ? Theme.success : Theme.secondaryText
-        text: result.message || qsTr("未验证 · 测试不会保存设置")
+        text: result.message || qsTr("未验证")
     }
     function ownerName(id) { return (cloud.accounts.find(row => row.id === id) || {}).name || qsTr("账号已移除") }
     function stageInput() {
@@ -75,18 +76,35 @@ ColumnLayout {
         target: panel.Window.window
         function onActiveChanged() { if (!panel.Window.window.active) panel.reveal = false }
     }
-    Label { text: qsTr("AI 服务"); color: Theme.text; font.pixelSize: 18; font.bold: true }
-    Hint { text: qsTr("添加账号 → 添加模型 → 绑定用途。所有资料在底部保存后生效。") }
+    Label { text: qsTr("模型服务"); color: Theme.text; font.pixelSize: 18; font.bold: true }
+    Hint { text: qsTr("添加供应商并填写 API Key，测试通过后保存此模型。") }
     RowLayout {
         Layout.fillWidth: true; spacing: 4
-        Repeater {
-            model: [qsTr("账号"), qsTr("模型"), qsTr("用途绑定")]
-            Command {
-                required property int index; required property string modelData
-                objectName: "cloudTab" + index; text: modelData; highlighted: panel.tab === index
-                background: Rectangle { color: parent.highlighted ? Theme.selection : "transparent"; radius: Theme.radiusButton; border.width: parent.visualFocus ? 1 : 0; border.color: Theme.focusBorder }
-                onClicked: { if (!panel.stageInput()) return; panel.tab = index; panel.detail = false; search.clear() }
+        Command { text: qsTr("本地识别"); onClicked: panel.Window.window.route("asr", "") }
+        Command { text: qsTr("本地配音"); onClicked: panel.Window.window.route("voice", "settingsVoicePython") }
+        Item { Layout.fillWidth: true }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Command {
+            text: qsTr("供应商与模型")
+            id: supplierTab
+            background: Rectangle {
+                radius: Theme.radiusButton
+                border.color: supplierTab.visualFocus ? Theme.focusBorder : Theme.buttonBorder
+                color: panel.tab < 2 ? Theme.selection : supplierTab.hovered ? Theme.buttonHover : Theme.button
             }
+            onClicked: if (panel.stageInput()) { panel.tab = 0; panel.detail = false; search.clear() }
+        }
+        Command {
+            text: qsTr("用途绑定")
+            id: bindingTab
+            background: Rectangle {
+                radius: Theme.radiusButton
+                border.color: bindingTab.visualFocus ? Theme.focusBorder : Theme.buttonBorder
+                color: panel.tab === 2 ? Theme.selection : bindingTab.hovered ? Theme.buttonHover : Theme.button
+            }
+            onClicked: if (panel.stageInput()) { panel.tab = 2; panel.detail = false; search.clear() }
         }
         Item { Layout.fillWidth: true }
     }
@@ -94,7 +112,7 @@ ColumnLayout {
     RowLayout {
         visible: panel.tab < 2; Layout.fillWidth: true; spacing: 8
         Field { id: search; Layout.fillWidth: true; placeholderText: panel.tab === 0 ? qsTr("搜索账号") : qsTr("搜索名称、模型 ID 或账号"); onTextEdited: searchDelay.restart(); onTextChanged: if (text === "") panel.query = "" }
-        Command { text: panel.tab === 0 ? qsTr("新增账号") : qsTr("添加模型"); objectName: "addCloudEntryButton"; enabled: panel.tab === 0 || cloud.accounts.length > 0; onClicked: { if (!panel.stageInput()) return; if (panel.tab === 0) newAccount.open(); else { panel.adding = true; panel.detail = true } } }
+        Command { text: panel.tab === 0 ? qsTr("添加供应商") : qsTr("添加模型"); objectName: "addCloudEntryButton"; enabled: panel.tab === 0 || cloud.accounts.length > 0; onClicked: { if (!panel.stageInput()) return; if (panel.tab === 0) newAccount.open(); else { panel.adding = true; panel.detail = true } } }
     }
     RowLayout {
         visible: panel.tab === 1; Layout.fillWidth: true; spacing: 8
@@ -140,6 +158,7 @@ ColumnLayout {
             Command { visible: panel.compact; text: qsTr("返回列表"); onClicked: { if (panel.stageInput() && panel.commitNewModel()) panel.detail = false } }
             ScrollView {
                 id: detailScroll; objectName: "cloudDetailScroll"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: availableWidth
+                ScrollBar.vertical: SubScrollBar {}
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ColumnLayout {
                     width: detailScroll.availableWidth; spacing: 12
@@ -156,11 +175,19 @@ ColumnLayout {
                         }
                         Caption { visible: panel.account.vendor === "bailian"; text: qsTr("业务空间（首次需要时填写）") }
                         Field { visible: panel.account.vendor === "bailian"; Layout.fillWidth: true; text: panel.account.workspace || ""; placeholderText: qsTr("从百炼控制台复制一次，同账号模型共用"); onTextEdited: cloud.editAccount(panel.accountId, {workspace: text}) }
+                        Field {
+                            visible: panel.account.vendor === "custom"
+                            Layout.fillWidth: true
+                            text: panel.account.baseUrl || ""
+                            placeholderText: "https://example.com/v1"
+                            Accessible.name: qsTr("自定义模型服务地址")
+                            onTextEdited: cloud.editAccount(panel.accountId, {baseUrl: text})
+                        }
                         Hint { visible: panel.account.vendor === "bailian"; text: qsTr("无法从 Key 可靠推断业务空间。北京原生接口需要此值，保存后无需为每个模型重复输入。"); }
-                        Command { visible: panel.account.vendor === "bailian"; text: qsTr("打开官方配置指引"); onClicked: Qt.openUrlExternally("https://help.aliyun.com/zh/model-studio/first-api-call-to-qwen") }
+                        Command { visible: panel.account.vendor === "bailian"; text: qsTr("获取 API Key"); onClicked: Qt.openUrlExternally("https://help.aliyun.com/zh/model-studio/get-api-key") }
                         Caption { text: qsTr("备注") }
                         Field { Layout.fillWidth: true; text: panel.account.notes || ""; placeholderText: qsTr("例如：工作账号"); onTextEdited: cloud.editAccount(panel.accountId, {notes: text}) }
-                        Hint { text: qsTr("官方域名：") + (panel.account.vendor === "deepseek" ? "api.deepseek.com" : panel.account.vendor === "moonshot" ? "api.moonshot.cn" : panel.account.region === "singapore" ? "dashscope-intl.aliyuncs.com" : "dashscope.aliyuncs.com") }
+                        Hint { visible: panel.account.vendor !== "custom"; text: qsTr("官方域名：") + (panel.account.vendor === "deepseek" ? "api.deepseek.com" : panel.account.vendor === "moonshot" ? "api.moonshot.cn" : panel.account.region === "singapore" ? "dashscope-intl.aliyuncs.com" : "dashscope.aliyuncs.com") }
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.divider; Layout.topMargin: 4; Layout.bottomMargin: 4 }
                         Caption { text: "API Key" }
                         Label { objectName: "cloudKeyMask"; color: Theme.text; font.pixelSize: 13; text: (panel.account.keyState === "未配置" ? "" : "••••••••  ·  ") + (panel.account.keyState || qsTr("未配置")) }
@@ -182,12 +209,37 @@ ColumnLayout {
                         Hint { text: qsTr("旧密钥不会回填。圆圈只遮挡显示，密钥由 Windows 凭据管理器保存。") }
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.divider; Layout.topMargin: 4; Layout.bottomMargin: 4 }
                         RowLayout {
-                            Command { objectName: "testCloudConnectionButton"; text: qsTr("连接并选择模型"); enabled: !cloud.busy; onClicked: if (panel.stageInput()) { panel.discoveredSelection = []; cloud.discoverModels(panel.accountId); discovery.open() } }
+                            Command { objectName: "testCloudConnectionButton"; visible: panel.account.vendor !== "custom"; text: qsTr("连接并选择模型"); enabled: !cloud.busy; onClicked: if (panel.stageInput()) { panel.discoveredSelection = []; cloud.discoverModels(panel.accountId); discovery.open() } }
+                            Command { text: qsTr("添加模型…"); onClicked: { addModelDialog.remoteId = ""; addModelDialog.open() } }
                             Command { text: qsTr("取消测试"); visible: cloud.busy; onClicked: cloud.cancelDiscovery() }
                         }
                         Result { targetId: panel.accountId }
                         Hint { text: qsTr("只读取模型目录，不生成内容；选择模型后在底部统一保存。") }
-                        Command { text: qsTr("删除账号…"); onClicked: deleteAccount.open(); Layout.topMargin: 8 }
+                        Repeater {
+                            model: cloud.models.filter(row => row.accountId === panel.accountId)
+                            ColumnLayout {
+                                required property var modelData
+                                id: supplierModel
+                                Layout.fillWidth: true
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { Layout.fillWidth: true; text: supplierModel.modelData.name; color: Theme.text; elide: Text.ElideRight }
+                                    Command { id: modelDetails; text: checked ? qsTr("收起") : qsTr("详情"); checkable: true }
+                                    Command { text: qsTr("测试并保存…"); enabled: !cloud.busy && !!panel.account.id && panel.account.enabled !== false && supplierModel.modelData.enabled !== false; onClicked: { panel.testModelId = supplierModel.modelData.id; capability.open() } }
+                                }
+                                Result { targetId: supplierModel.modelData.id }
+                                ColumnLayout {
+                                    visible: modelDetails.checked
+                                    Layout.fillWidth: true
+                                    Hint { text: supplierModel.modelData.remoteId }
+                                    Field { Layout.fillWidth: true; text: supplierModel.modelData.name; Accessible.name: qsTr("模型显示名称"); onEditingFinished: if (text !== supplierModel.modelData.name) cloud.editModel(supplierModel.modelData.id, {name: text}) }
+                                    Field { visible: !!supplierModel.modelData.workspace; Layout.fillWidth: true; text: supplierModel.modelData.workspace; Accessible.name: qsTr("旧模型的独立业务空间"); onEditingFinished: if (text !== supplierModel.modelData.workspace) cloud.editModel(supplierModel.modelData.id, {workspace: text}) }
+                                    SubCheckBox { text: qsTr("启用模型"); checked: supplierModel.modelData.enabled !== false; onToggled: cloud.editModel(supplierModel.modelData.id, {enabled: checked}) }
+                                    Command { text: qsTr("移除模型…"); onClicked: { panel.modelId = supplierModel.modelData.id; deleteModel.open() } }
+                                }
+                            }
+                        }
+                        Command { text: qsTr("删除供应商…"); onClicked: deleteAccount.open(); Layout.topMargin: 8 }
                     }
                     ColumnLayout {
                         visible: panel.tab === 1 && (panel.adding || !!panel.selectedModel.id); Layout.fillWidth: true; spacing: 8
@@ -195,7 +247,7 @@ ColumnLayout {
                         Caption { visible: panel.adding; text: qsTr("所属账号") }
                         SubComboBox { id: modelOwner; visible: panel.adding; Layout.fillWidth: true; model: cloud.accounts; textRole: "name"; valueRole: "id"; currentIndex: model.findIndex(row => row.id === panel.accountId); onActivated: panel.chooseAccount(currentValue) }
                         Hint { visible: !panel.adding; text: panel.ownerName(panel.selectedModel.accountId) }
-                        Command { objectName: "discoverCloudModelsButton"; visible: panel.adding; text: qsTr("获取官方列表…"); enabled: !cloud.busy && !!panel.accountId; onClicked: { if (!panel.stageInput()) return; panel.discoveredSelection = []; discoverySearch.clear(); cloud.discoverModels(panel.accountId); discovery.open() } }
+                        Command { objectName: "discoverCloudModelsButton"; visible: panel.adding && panel.account.vendor !== "custom"; text: qsTr("获取官方列表…"); enabled: !cloud.busy && !!panel.accountId; onClicked: { if (!panel.stageInput()) return; panel.discoveredSelection = []; discoverySearch.clear(); cloud.discoverModels(panel.accountId); discovery.open() } }
                         SubButton { visible: panel.adding; text: qsTr("高级：手动添加模型"); checkable: true; checked: panel.manualModel; onToggled: panel.manualModel = checked }
                         Caption { visible: panel.manualModel || !panel.adding; text: qsTr("实际模型 ID（高级详情）") }
                         Field { id: remoteModel; objectName: "cloudRemoteModelId"; visible: panel.adding && panel.manualModel; Layout.fillWidth: true; placeholderText: qsTr("填写厂商提供的模型 ID") }
@@ -212,8 +264,7 @@ ColumnLayout {
                             Field { visible: panel.selectedModel.adapter === "qwen-tts" && !!panel.selectedModel.workspace; Layout.fillWidth: true; text: panel.selectedModel.workspace || ""; onTextEdited: cloud.editModel(panel.modelId, {workspace: text}) }
                             SubCheckBox { text: qsTr("启用模型"); checked: panel.selectedModel.enabled !== false; onToggled: cloud.editModel(panel.modelId, {enabled: checked}) }
                             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.divider; Layout.topMargin: 4; Layout.bottomMargin: 4 }
-                            Field { id: testVoice; visible: panel.selectedModel.adapter === "qwen-tts"; Layout.fillWidth: true; placeholderText: qsTr("测试 Voice ID，不会关联工程") }
-                            Command { objectName: "testCloudCapabilityButton"; text: qsTr("测试任务能力…"); enabled: !cloud.busy; onClicked: capability.open() }
+                            Command { objectName: "testCloudCapabilityButton"; text: qsTr("测试并保存此模型…"); enabled: !cloud.busy; onClicked: { panel.testModelId = panel.modelId; capability.open() } }
                             Command { visible: cloud.busy; text: qsTr("取消测试"); onClicked: cloud.cancelDiscovery() }
                             Result { targetId: panel.modelId }
                             Hint { text: qsTr("手动添加的未知模型需通过样例协议测试。测试不修改工程，也不代表真实内容质量。") }
@@ -248,22 +299,45 @@ ColumnLayout {
                 }
             }
             Hint { text: qsTr("设置内的选择统一保存后生效；工作区快速切换立即保存，只影响之后启动的任务。") }
-            RowLayout { Command { text: qsTr("管理账号"); onClicked: panel.tab = 0 } Command { text: qsTr("管理模型"); onClicked: panel.tab = 1 } }
         }
     }
     Hint { objectName: "cloudSettingsStatus"; text: panel.cloud.status; visible: text !== ""; color: Theme.warning }
-    Dialog {
-        id: newAccount; parent: Overlay.overlay; modal: true; title: qsTr("新增账号"); standardButtons: Dialog.Ok | Dialog.Cancel
-        ColumnLayout { width: 280; Caption { text: qsTr("选择厂商，账号资料和密钥在详情中编辑。") } SubComboBox { id: vendor; Layout.fillWidth: true; model: panel.vendors; textRole: "name"; valueRole: "id" } }
-        onAccepted: panel.chooseAccount(cloud.addAccount(vendor.currentValue))
+    SubDialog {
+        id: newAccount; anchors.centerIn: parent; width: Math.min(360, panel.Window.window.width - 32); parent: Overlay.overlay; modal: true; title: qsTr("添加供应商"); standardButtons: Dialog.Ok | Dialog.Cancel
+        ColumnLayout { width: newAccount.availableWidth; Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("选择厂商，账号资料和密钥在详情中编辑。") } SubComboBox { id: vendor; Layout.fillWidth: true; model: panel.vendors; textRole: "name"; valueRole: "id" } }
+        onAccepted: {
+            panel.chooseAccount(cloud.addPreset(vendor.currentValue))
+            panel.replacing = true
+            Qt.callLater(function() { secret.forceActiveFocus() })
+        }
     }
-    Dialog {
-        id: capability; width: Math.min(420, panel.Window.window.width - 40); parent: Overlay.overlay; modal: true; title: qsTr("发送任务能力测试？"); standardButtons: Dialog.Ok | Dialog.Cancel
-        Hint { width: Math.min(380, panel.width - 40); text: panel.selectedModel.adapter === "qwen-tts" ? qsTr("向所选账号发送“连接测试。”及测试 Voice ID，生成并检查短音频后删除临时结果。可能计费（软预算 1 元，非账单上限），不会保存配置或修改工程。失败或结果未知不自动重发。") : qsTr("向所选账号发送内置最小样例：文本为固定协议探针；音频为 0.1 秒测试音。可能计费，不上传工程内容。检查响应协议与结构化结果，ASR 需返回词级信息；无识别内容不算通过。测试不会保存配置，失败不自动重发。") }
-        onAccepted: cloud.testCapability(panel.modelId, testVoice.text)
+    SubDialog {
+        id: addModelDialog
+        anchors.centerIn: parent
+        property alias remoteId: inlineModelId.text
+        parent: Overlay.overlay
+        modal: true
+        width: Math.min(420, panel.Window.window.width - 32)
+        title: qsTr("添加模型")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: inlineModelId.forceActiveFocus()
+        onAccepted: if (remoteId.trim() !== "") cloud.addModel(panel.accountId, remoteId.trim(), inlineAdapter.currentValue)
+        ColumnLayout {
+            Field { id: inlineModelId; Layout.fillWidth: true; placeholderText: qsTr("模型 ID"); Accessible.name: qsTr("模型 ID") }
+            SubComboBox { id: inlineAdapter; Layout.fillWidth: true; model: panel.account.vendor === "bailian" ? panel.adapters : [panel.adapters[0]]; textRole: "name"; valueRole: "id" }
+        }
     }
-    Dialog {
-        id: discovery; parent: Overlay.overlay; modal: true; title: qsTr("从官方模型列表添加")
+    SubDialog {
+        id: capability; anchors.centerIn: parent; width: Math.min(420, panel.Window.window.width - 40); parent: Overlay.overlay; modal: true; title: qsTr("测试并保存此模型？"); standardButtons: Dialog.Ok | Dialog.Cancel
+        readonly property bool speech: (cloud.models.find(row => row.id === panel.testModelId) || {}).adapter === "qwen-tts"
+        ColumnLayout {
+            Hint { width: Math.min(380, panel.width - 40); text: capability.speech ? qsTr("向所选供应商发送“连接测试。”和测试音色。请求可能计费。通过后保存该模型的连接配置。") : qsTr("向所选供应商发送内置文本或测试音。请求可能计费。通过后保存该模型的连接配置。") }
+            Field { id: testVoice; visible: capability.speech; Layout.fillWidth: true; text: "longanhuan_v3.1"; Accessible.name: qsTr("测试音色 ID") }
+        }
+        onAccepted: if (panel.stageInput()) cloud.testAndSaveCapability(panel.testModelId, capability.speech ? testVoice.text : "")
+    }
+    SubDialog {
+        id: discovery; anchors.centerIn: parent; parent: Overlay.overlay; modal: true; title: qsTr("从官方模型列表添加")
         width: Math.min(560, panel.Window.window.width - 40); height: Math.min(480, panel.Window.window.height - 80)
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: standardButton(Dialog.Ok).text = qsTr("添加所选模型")
@@ -282,18 +356,18 @@ ColumnLayout {
         }
         onAccepted: { for (const id of panel.discoveredSelection) panel.modelId = cloud.addModel(panel.accountId, id, (cloud.discovered.find(row => row.id === id) || {}).adapter || "compatible-text"); panel.adding = false; remoteModel.clear() }
     }
-    Dialog {
-        id: deleteAccount; parent: Overlay.overlay; modal: true; title: qsTr("删除账号？"); standardButtons: Dialog.Ok | Dialog.Cancel
+    SubDialog {
+        id: deleteAccount; anchors.centerIn: parent; parent: Overlay.overlay; modal: true; title: qsTr("删除账号？"); standardButtons: Dialog.Ok | Dialog.Cancel
         Hint { width: 300; text: qsTr("保存后删除该账号的凭据、模型与用途绑定。已有工程和音频保留。") }
         onAccepted: { secret.clear(); cloud.removeAccount(panel.accountId); panel.accountId = cloud.accounts.length ? cloud.accounts[0].id : ""; panel.modelId = "" }
     }
-    Dialog {
-        id: deleteKey; parent: Overlay.overlay; modal: true; title: qsTr("删除该账号密钥？"); standardButtons: Dialog.Ok | Dialog.Cancel
+    SubDialog {
+        id: deleteKey; anchors.centerIn: parent; parent: Overlay.overlay; modal: true; title: qsTr("删除该账号密钥？"); standardButtons: Dialog.Ok | Dialog.Cancel
         Hint { width: 300; text: qsTr("保存后取消并等待该账号的任务退出，再删除本机密钥。不吊销云平台上的 Key。") }
         onAccepted: { secret.clear(); panel.replacing = false; cloud.removeKey(panel.accountId) }
     }
-    Dialog {
-        id: deleteModel; parent: Overlay.overlay; modal: true; title: qsTr("移除模型及其用途绑定？"); standardButtons: Dialog.Ok | Dialog.Cancel
+    SubDialog {
+        id: deleteModel; anchors.centerIn: parent; parent: Overlay.overlay; modal: true; title: qsTr("移除模型及其用途绑定？"); standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: { cloud.removeModel(panel.modelId); panel.modelId = "" }
     }
 }

@@ -45,16 +45,11 @@ bool OmniReviewSettingsStore::resolveTask(const CloudConfigStore &store, const Q
     resolved.model = model.value(QStringLiteral("remoteId")).toString();
     resolved.provider = text ? vendor + QStringLiteral("-text") : QString::fromLatin1(kOmniReviewProviderId);
     if (text) resolved.reasoningEffort = OmniReasoningEffort::None;
-    if (vendor == QLatin1String("deepseek")) resolved.baseUrl = QStringLiteral("https://api.deepseek.com/v1");
-    else if (vendor == QLatin1String("moonshot")) resolved.baseUrl = QStringLiteral("https://api.moonshot.cn/v1");
-    else {
-        const bool singapore = account.value(QStringLiteral("region")).toString() == QLatin1String("singapore");
-        const auto workspace = model.value(QStringLiteral("workspace")).toString();
-        resolved.baseUrl = workspace.isEmpty()
-            ? (singapore ? QStringLiteral("https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
-                         : QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1"))
-            : QStringLiteral("https://%1.%2.maas.aliyuncs.com/compatible-mode/v1").arg(workspace,
-                singapore ? QStringLiteral("ap-southeast-1") : QStringLiteral("cn-beijing"));
+    resolved.baseUrl = CloudConfigStore::compatibleBaseUrl(account, model);
+    if (resolved.baseUrl.isEmpty()) {
+        key->clear();
+        if (error) *error = QStringLiteral("模型服务接口地址无效。");
+        return false;
     }
     *settings = std::move(resolved);
     return true;

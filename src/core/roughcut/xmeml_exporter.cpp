@@ -45,7 +45,7 @@ void writeRate(QXmlStreamWriter &xml, int n, int d)
     xml.writeEndElement();
 }
 
-QVector<ExportClip> exportClips(const RoughCutExportRequest &r, QString *error)
+QVector<ExportClip> exportClips(const RoughCutExportRequest &r, QString *error, bool sourceOnly = false)
 {
     QVector<ExportClip> result;
     const auto *video = sourceVideo(r);
@@ -83,6 +83,10 @@ QVector<ExportClip> exportClips(const RoughCutExportRequest &r, QString *error)
         if (video && video->duration.microseconds() > 0
             && out > av_rescale_rnd(video->duration.microseconds(), n, qint64(1'000'000) * d, AV_ROUND_UP))
             return fail(QStringLiteral("超出源视频最后一帧。"));
+        if (sourceOnly) {
+            result.append({in, out, 0, 0});
+            continue;
+        }
         const qint64 inputStart = clip.timelineStartSample < 0 ? inputEnd : clip.timelineStartSample;
         if (inputStart < inputEnd) return fail(QStringLiteral("输入时间线片段重叠。"));
         accumulated += (inputStart - inputEnd) * n;
@@ -211,6 +215,12 @@ void writeClip(QXmlStreamWriter &xml, const RoughCutExportRequest &r, int index,
 
 } // namespace
 
+bool XmemlExporter::supportsSourceFrameRate(int numerator, int denominator)
+{
+    // Premiere Pro 2022 已用实际导入验证这两档作为源素材。
+    return supportedRate(numerator, denominator) || (denominator == 1 && (numerator == 90 || numerator == 120));
+}
+
 bool XmemlExporter::validate(const RoughCutExportRequest &r, QString *error)
 {
     const auto fail = [error](const QString &message) { if (error) *error = message; return false; };
@@ -220,7 +230,7 @@ bool XmemlExporter::validate(const RoughCutExportRequest &r, QString *error)
     if (!supportedRate(r.frameRateNumerator, r.frameRateDenominator)) return fail(QStringLiteral("不支持的序列帧率。"));
     if (const auto *video = sourceVideo(r)) {
         if (!r.mediaInfo.cfrVerified || r.mediaInfo.variableFrameRate) return fail(QStringLiteral("源视频未确认固定帧率。"));
-        if (!supportedRate(video->frameRateNumerator, video->frameRateDenominator) || video->width <= 0 || video->height <= 0
+        if (!supportsSourceFrameRate(video->frameRateNumerator, video->frameRateDenominator) || video->width <= 0 || video->height <= 0
             || video->duration.microseconds() <= 0 || video->pixelAspectNumerator != video->pixelAspectDenominator)
             return fail(QStringLiteral("源视频帧率或像素格式尚未支持。"));
     }
@@ -230,10 +240,15 @@ bool XmemlExporter::validate(const RoughCutExportRequest &r, QString *error)
 
 QList<RoughCutSourceClip> XmemlExporter::conformSourceRanges(const RoughCutExportRequest &r, QString *error)
 {
-    if (!validate(r, error)) return {};
     const auto *video = sourceVideo(r);
     if (!video) return r.clips;
-    const auto frames = exportClips(r, error);
+    if (!r.mediaInfo.cfrVerified || r.mediaInfo.variableFrameRate || r.sampleRate <= 0
+        || video->frameRateNumerator <= 0 || video->frameRateDenominator <= 0) {
+        if (error) *error = QStringLiteral("源视频帧率或音频采样率无效，无法对齐剪切范围。");
+        return {};
+    }
+    const auto frames = exportClips(r, error, true);
+    if (frames.size() != r.clips.size()) return {};
     auto clips = r.clips;
     const qint64 origin = av_rescale(video->startTime.microseconds(), r.sampleRate, 1'000'000);
     for (int i = 0; i < clips.size(); ++i) {

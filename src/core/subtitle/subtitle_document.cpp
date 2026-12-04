@@ -33,6 +33,12 @@ int SubtitleDocument::indexOf(const QString &id) const noexcept
 
 void SubtitleDocument::setSubtitles(QList<Subtitle> subtitles)
 {
+    setSubtitles(std::move(subtitles), true);
+}
+
+void SubtitleDocument::setSubtitles(QList<Subtitle> subtitles, bool invalidateHistory)
+{
+    if (invalidateHistory) emit historyInvalidated();
     emit aboutToReset();
     subtitles_ = std::move(subtitles);
     emit reset();

@@ -1,0 +1,96 @@
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.10.3
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+[SubCue] Reusing D:\DSH\SubCue\tools\..\out\build\windows-release-cuda - pass "fresh" to reconfigure
+ninja: no work to do.
+Test project D:/DSH/SubCue/out/build/windows-release-cuda
+      Start  1: SubCueMediaTimeTests
+ 1/42 Test  #1: SubCueMediaTimeTests .................   Passed    0.01 sec
+      Start  2: SubCueSubtitleProjectTests
+ 2/42 Test  #2: SubCueSubtitleProjectTests ...........   Passed    0.09 sec
+      Start  3: SubCueAudioQualityTests
+ 3/42 Test  #3: SubCueAudioQualityTests ..............   Passed    0.68 sec
+      Start  4: SubCueVoiceDocumentTests
+ 4/42 Test  #4: SubCueVoiceDocumentTests .............   Passed    0.16 sec
+      Start  5: SubCueTtsCapabilitiesTests
+ 5/42 Test  #5: SubCueTtsCapabilitiesTests ...........   Passed    0.02 sec
+      Start  6: SubCueTtsRuntimeTests
+ 6/42 Test  #6: SubCueTtsRuntimeTests ................   Passed    0.67 sec
+      Start  7: SubCueVoicePackageTests
+ 7/42 Test  #7: SubCueVoicePackageTests ..............   Passed    0.61 sec
+      Start  8: SubCueVoicePackageArchiveTests
+ 8/42 Test  #8: SubCueVoicePackageArchiveTests .......   Passed    0.20 sec
+      Start  9: SubCueVoiceCreationControllerTests
+ 9/42 Test  #9: SubCueVoiceCreationControllerTests ...   Passed   10.24 sec
+      Start 10: SubCueVoicePackageRealTests
+10/42 Test #10: SubCueVoicePackageRealTests ..........   Passed    0.03 sec
+      Start 11: SubCueVoicePackageUiRealTests
+11/42 Test #11: SubCueVoicePackageUiRealTests ........   Passed    0.03 sec
+      Start 12: SubCueProjectStoreTests
+12/42 Test #12: SubCueProjectStoreTests ..............   Passed    2.89 sec
+      Start 13: SubCueMediaTests
+13/42 Test #13: SubCueMediaTests .....................   Passed    0.04 sec
+      Start 14: SubCuePlaybackTests
+14/42 Test #14: SubCuePlaybackTests ..................   Passed    2.22 sec
+      Start 15: SubCueCacheWaveformTests
+15/42 Test #15: SubCueCacheWaveformTests .............   Passed    0.16 sec
+      Start 16: SubCueSubtitleTimeIndexTests
+16/42 Test #16: SubCueSubtitleTimeIndexTests .........   Passed    0.83 sec
+      Start 17: SubCueTimelineTests
+17/42 Test #17: SubCueTimelineTests ..................   Passed    0.02 sec
+      Start 18: SubCueRoughCutXmlTests
+18/42 Test #18: SubCueRoughCutXmlTests ...............   Passed    0.05 sec
+      Start 19: SubCueRoughCutScriptTests
+19/42 Test #19: SubCueRoughCutScriptTests ............   Passed    0.02 sec
+      Start 20: SubCueRoughCutAlignmentTests
+20/42 Test #20: SubCueRoughCutAlignmentTests .........   Passed    0.04 sec
+      Start 21: SubCueRoughCutAudioTests
+21/42 Test #21: SubCueRoughCutAudioTests .............   Passed    0.04 sec
+      Start 22: SubCueRetakeDetectorTests
+22/42 Test #22: SubCueRetakeDetectorTests ............   Passed    0.04 sec
+      Start 23: SubCueRoughCutDecisionTests
+23/42 Test #23: SubCueRoughCutDecisionTests ..........   Passed    0.04 sec
+      Start 24: SubCueRoughCutTimelineTests
+24/42 Test #24: SubCueRoughCutTimelineTests ..........   Passed    0.04 sec
+      Start 25: SubCueRoughCutResultModelTests
+25/42 Test #25: SubCueRoughCutResultModelTests .......   Passed    0.04 sec
+      Start 26: SubCueRoughCutProjectTests
+26/42 Test #26: SubCueRoughCutProjectTests ...........   Passed    0.32 sec
+      Start 27: SubCueRoughCutAuxiliaryTests
+27/42 Test #27: SubCueRoughCutAuxiliaryTests .........   Passed    0.02 sec
+      Start 28: SubCueAlignmentTests
+28/42 Test #28: SubCueAlignmentTests .................   Passed    0.13 sec
+      Start 29: SubCueAsrTests
+29/42 Test #29: SubCueAsrTests .......................   Passed    4.12 sec
+      Start 30: SubCueStorageCleanerTests
+30/42 Test #30: SubCueStorageCleanerTests ............   Passed    0.43 sec
+      Start 31: SubCueAiReviewTests
+31/42 Test #31: SubCueAiReviewTests ..................   Passed    0.02 sec
+      Start 32: SubCueOmniProviderTests
+32/42 Test #32: SubCueOmniProviderTests ..............   Passed    0.04 sec
+      Start 33: SubCueAiReviewServiceTests
+33/42 Test #33: SubCueAiReviewServiceTests ...........   Passed    0.05 sec
+      Start 34: SubCueSafeCutBoundaryTests
+34/42 Test #34: SubCueSafeCutBoundaryTests ...........   Passed    0.04 sec
+      Start 35: SubCueAppControllerTests
+35/42 Test #35: SubCueAppControllerTests .............   Passed    5.34 sec
+      Start 36: SubCueEditorIntegrationTests
+36/42 Test #36: SubCueEditorIntegrationTests .........   Passed  111.13 sec
+      Start 37: SubCueRoughCutControllerTests
+37/42 Test #37: SubCueRoughCutControllerTests ........   Passed    5.14 sec
+      Start 38: SubCueSourceHygieneTests
+38/42 Test #38: SubCueSourceHygieneTests .............   Passed    0.12 sec
+      Start 39: SubCuePackagingTests
+39/42 Test #39: SubCuePackagingTests .................   Passed   24.79 sec
+      Start 40: SubCueStartupTest
+40/42 Test #40: SubCueStartupTest ....................   Passed    0.98 sec
+      Start 41: SubCueRoughCutStartupTest
+41/42 Test #41: SubCueRoughCutStartupTest ............   Passed    0.83 sec
+      Start 42: SubCueCloudConfigTests
+42/42 Test #42: SubCueCloudConfigTests ...............   Passed    3.08 sec
+
+100% tests passed, 0 tests failed out of 42
+
+Total Test time (real) = 175.80 sec

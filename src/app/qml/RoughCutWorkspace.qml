@@ -38,18 +38,34 @@ Item {
         return false
     }
     property bool externalModalEditing: false
-    readonly property bool modalEditing: externalModalEditing || scriptDialog.visible || mediaDialog.visible || exportDialog.visible || exportWavDialog.visible || rateDialog.visible || reanalysisDialog.visible || openProjectDialog.visible || saveProjectDialog.visible || relinkDialog.visible || moreMenu.visible || (settingsWindow && settingsWindow.visible)
-    Connections { target: roughCut; function onProjectChanged() {
+    readonly property bool modalEditing: externalModalEditing || scriptDialog.visible || mediaDialog.visible || exportDialog.visible || exportWavDialog.visible || rateDialog.visible || reanalysisDialog.visible || openProjectDialog.visible || saveProjectDialog.visible || relinkDialog.visible || moreMenu.visible || replaceScriptDialog.visible || batchDialog.visible || batchMenu.visible || (settingsWindow && settingsWindow.visible)
+    function restoreSession() {
         window.restoreLayout()
         window.auxiliaryCollapsed = roughCut.sessionState.auxiliaryCollapsed || false
         resultList.currentIndex = roughCut.filterRowForSource(roughCut.sessionState.selectedRecording === undefined ? -1 : roughCut.sessionState.selectedRecording)
         selectedMonitor = roughCut.sessionState.selectedMonitor || 0
         roughCut.statusFilter = roughCut.sessionState.resultFilter || "ALL"
         roughSourceTabs.currentIndex = roughCut.sessionState.sourceTab || 0
-    } }
+    }
+    Component.onCompleted: if (Object.keys(roughCut.sessionState).length) Qt.callLater(window.restoreSession)
+    Connections { target: roughCut; function onProjectChanged() { window.restoreSession() } }
     function commitPendingCue() { return true }
     function openScriptDialog() { scriptDialog.open() }
+    property string lastExportKind: "xml"
+    property url pendingScript
+    property string pendingScriptMedia
     function requestExport() { rateDialog.open() }
+    function retryExport() {
+        if (lastExportKind === "wav") exportWavDialog.open()
+        else requestExport()
+    }
+    function importScript(url) {
+        const load = function() { roughSourceTabs.currentIndex = 1; roughCut.loadScript(url) }
+        if (roughCut.scriptText.trim() !== "" || roughCut.resultCount > 0) {
+            replaceScriptDialog.load = load
+            replaceScriptDialog.open()
+        } else load()
+    }
     function cycleFocus(direction) {
         const areas = [roughScriptEditor, sourceWaveform, resultList, roughTimeline].filter(function(item) {
             let current = item
@@ -70,18 +86,28 @@ Item {
             : Math.max(0, Math.min(resultList.count - 1, resultList.currentIndex + delta))
         resultList.positionViewAtIndex(resultList.currentIndex, ListView.Contain)
         window.activateMonitor(1)
-        roughCut.locateResult(currentRecordingIndex())
+        locate(currentRecordingIndex())
     }
     function requestAnalysis() {
         if (roughCut.resultCount > 0) reanalysisDialog.open()
         else roughCut.startAnalysis()
     }
-    Dialog { id: reanalysisDialog; anchors.centerIn: parent; modal: true; title: qsTr("重新分析"); standardButtons: Dialog.Ok | Dialog.Cancel; Label { text: qsTr("分析成功后替换现有结果；失败或取消保留当前编辑。"); color: Theme.text } onAccepted: roughCut.startAnalysis() }
-    Dialog {
+    SubDialog { id: reanalysisDialog; anchors.centerIn: parent; modal: true; title: qsTr("重新分析"); standardButtons: Dialog.Ok | Dialog.Cancel; Label { text: qsTr("分析成功后替换现有结果；失败或取消保留当前编辑。"); color: Theme.text } onAccepted: roughCut.startAnalysis() }
+    SubDialog {
         id: rateDialog; anchors.centerIn: parent; modal: true; title: qsTr("Premiere XML 导出"); standardButtons: Dialog.Ok | Dialog.Cancel
         ColumnLayout {
             Label { text: roughCut.xmlExportReason || qsTr("音视频同步剪辑，引用原素材"); color: roughCut.xmlExportReason ? Theme.warning : Theme.text; wrapMode: Text.Wrap; Layout.maximumWidth: 420 }
-            SubComboBox { id: exportRate; model: ["24/1", "25/1", "30/1", "50/1", "60/1", "24000/1001", "30000/1001", "60000/1001"]; currentIndex: model.indexOf(roughCut.sequenceFrameRate); onActivated: roughCut.setSequenceFrameRate(currentText) }
+            SubComboBox {
+                id: exportRate
+                readonly property var rates: roughCut.sequenceFrameRateChoices
+                model: rates.map(rate => {
+                    if (rate === "source") return qsTr("跟随素材")
+                    const parts = rate.split("/")
+                    return parts[1] === "1" ? parts[0] : (Number(parts[0]) / Number(parts[1])).toFixed(3).replace(/0$/, "")
+                })
+                currentIndex: rates.indexOf(roughCut.sequenceFrameRateChoice)
+                onActivated: function(index) { roughCut.setSequenceFrameRate(rates[index]) }
+            }
         }
         onAccepted: if (roughCut.xmlExportReason === "" && roughCut.canExport) exportDialog.open()
     }
@@ -144,8 +170,13 @@ Item {
             resultList.currentIndex = filterRow
             resultList.positionViewAtIndex(filterRow, ListView.Contain)
         }
-        window.activateMonitor(1)
-        roughCut.locateResult(next)
+        locate(next)
+    }
+    function locate(recordingIndex) {
+        if (recordingIndex < 0) return
+        activateMonitor(roughCut.resultOnTimeline(recordingIndex) ? 1 : 0)
+        roughCut.locateResult(recordingIndex)
+        resultList.forceActiveFocus(Qt.OtherFocusReason)
     }
     function currentRecordingIndex() {
         if (resultList.count <= 0) return -1
@@ -157,6 +188,7 @@ Item {
         const row = window.currentRecordingIndex()
         if (row < 0 || roughCut.busy) return
         roughCut.setDecision(row, decision)
+        locate(row)
     }
     function auditionCurrent() {
         const row = window.currentRecordingIndex()
@@ -168,13 +200,49 @@ Item {
         const row = window.currentRecordingIndex()
         if (row < 0 || roughCut.busy) return
         roughCut.restoreAutoDecision(row)
+        locate(row)
     }
     FileDialog { id: openProjectDialog; title: qsTr("打开粗剪工程"); nameFilters: [qsTr("SubCue 粗剪工程 (*.subcue-roughcut)")]; parentWindow: window.Window.window; onAccepted: { const url = selectedFile; window.requestLeave(function() { roughCut.openProject(url) }) } }
     FileDialog { id: saveProjectDialog; title: qsTr("保存粗剪工程"); fileMode: FileDialog.SaveFile; defaultSuffix: "subcue-roughcut"; nameFilters: [qsTr("SubCue 粗剪工程 (*.subcue-roughcut)")]; parentWindow: window.Window.window; onAccepted: roughCut.saveProject(selectedFile) }
     FileDialog { id: mediaDialog; title: qsTr("选择音视频素材"); nameFilters: [qsTr("音视频素材 (*.wav *.mp4 *.mov *.mkv)")]; parentWindow: window.Window.window; onAccepted: window.importAudio(selectedFile) }
-    FileDialog { id: scriptDialog; title: qsTr("选择参考文案"); nameFilters: [qsTr("参考文案 (*.txt *.docx)")]; parentWindow: window.Window.window; onAccepted: { const url = selectedFile; window.requestLeave(function() { roughCut.loadScript(url) }) } }
-    FileDialog { id: exportDialog; title: qsTr("导出 FCP7 XML"); fileMode: FileDialog.SaveFile; defaultSuffix: "xml"; nameFilters: [qsTr("FCP7 XML (*.xml)")]; parentWindow: window.Window.window; onAccepted: roughCut.exportXml(selectedFile) }
-    FileDialog { id: exportWavDialog; title: qsTr("导出精简 WAV"); fileMode: FileDialog.SaveFile; defaultSuffix: "wav"; nameFilters: [qsTr("WAV 音频 (*.wav)")]; parentWindow: window.Window.window; onAccepted: roughCut.exportWav(selectedFile) }
+    FileDialog { id: scriptDialog; title: qsTr("选择参考文案"); nameFilters: [qsTr("参考文案 (*.txt *.docx)")]; parentWindow: window.Window.window; onAccepted: window.importScript(selectedFile) }
+    FileDialog { id: exportDialog; title: qsTr("导出 FCP7 XML"); fileMode: FileDialog.SaveFile; defaultSuffix: "xml"; nameFilters: [qsTr("FCP7 XML (*.xml)")]; parentWindow: window.Window.window; onAccepted: { window.lastExportKind = "xml"; roughCut.exportXml(selectedFile) } }
+    FileDialog { id: exportWavDialog; title: qsTr("导出精简 WAV"); fileMode: FileDialog.SaveFile; defaultSuffix: "wav"; nameFilters: [qsTr("WAV 音频 (*.wav)")]; parentWindow: window.Window.window; onAccepted: { window.lastExportKind = "wav"; roughCut.exportWav(selectedFile) } }
+    SubDialog {
+        id: replaceScriptDialog
+        property var load
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(510, window.width - 32)
+        title: qsTr("替换参考文案？")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("将替换当前参考文案。已有分析需重新运行后才能导出。"); color: Theme.text }
+        onAccepted: if (load) load()
+    }
+    SubDialog {
+        id: batchDialog
+        property string decision
+        property string choice
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(410, window.width - 32)
+        title: qsTr("批量处理待复核片段")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { wrapMode: Text.Wrap; text: qsTr("对当前 %1 个待复核片段执行「%2」。整批可撤销。").arg(roughCut.resultModel.reviewCount).arg(batchDialog.choice); color: Theme.text }
+        onAccepted: roughCut.decidePending(decision)
+    }
+    Connections {
+        target: roughCut
+        function onBusyChanged() {
+            if (roughCut.busy || !String(window.pendingScript)) return
+            Qt.callLater(function() {
+                const url = window.pendingScript
+                window.pendingScript = ""
+                if (String(url) && roughCut.mediaPath.replace(/\\/g, "/").toLowerCase() === window.pendingScriptMedia)
+                    window.importScript(url)
+            })
+        }
+    }
 
     DropArea {
         id: roughCutFileDropArea
@@ -183,20 +251,25 @@ Item {
         keys: ["text/uri-list"]
         onEntered: function(drag) {
             if (!drag.hasUrls || drag.urls.length === 0) return
-            const path = String(drag.urls[0]).toLowerCase()
-            drag.accepted = /\.(wav|mp4|mov|mkv)$/.test(path) || path.endsWith(".txt") || path.endsWith(".docx")
+            drag.accepted = Array.from(drag.urls).some(url => /\.(wav|mp4|mov|mkv|txt|docx)$/i.test(String(url)))
         }
         onDropped: function(drop) {
             if (!drop.urls || drop.urls.length === 0) return
-            const url = drop.urls[0]
-            const path = String(url).toLowerCase()
-            if (/\.(wav|mp4|mov|mkv)$/.test(path)) {
-                window.importAudio(url)
-                drop.acceptProposedAction()
-            } else if (path.endsWith(".txt") || path.endsWith(".docx")) {
-                drop.acceptProposedAction()
-                window.requestLeave(function() { roughSourceTabs.currentIndex = 1; roughCut.loadScript(url) })
+            const urls = Array.from(drop.urls)
+            const media = urls.find(url => /\.(wav|mp4|mov|mkv)$/i.test(String(url)))
+            const script = urls.find(url => /\.(txt|docx)$/i.test(String(url)))
+            if (!media && !script) return
+            drop.acceptProposedAction()
+            if (!media) { window.importScript(script); return }
+            const load = function() {
+                if (roughCut.busy) return
+                window.pendingScript = script || ""
+                window.pendingScriptMedia = editor.localPath(media).replace(/\\/g, "/").toLowerCase()
+                roughCut.loadMedia(media)
+                if (!roughCut.busy) window.pendingScript = ""
             }
+            if (roughCut.mediaPath === "") load()
+            else window.requestLeave(load)
         }
         Rectangle {
             anchors.fill: parent
@@ -222,30 +295,31 @@ Item {
         RowLayout {
             anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 4
             MenuButton {
-                id: moreButton; text: qsTr("文件"); onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
+                id: moreButton; text: qsTr("文件 ▾"); onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
                 SubMenu {
                     id: moreMenu
-                    MenuItem { action: window.Window.window.newAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.openAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.saveAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.saveAsAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { text: qsTr("重新定位素材…"); enabled: !roughCut.busy && roughCut.mediaPath !== ""; onTriggered: relinkDialog.open() }
+                    SubMenu.Entry { action: window.Window.window.newAction }
+                    SubMenu.Entry { action: window.Window.window.openAction }
+                    SubMenu.Entry { action: window.Window.window.saveAction }
+                    SubMenu.Entry { action: window.Window.window.saveAsAction }
+                    SubMenu.Entry { text: qsTr("重新定位素材…"); enabled: !roughCut.busy && roughCut.mediaPath !== ""; onTriggered: relinkDialog.open() }
                     MenuSeparator { }
-                    MenuItem { action: window.Window.window.importAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.scriptAction; text: action.text + "    " + action.keySequence }
+                    SubMenu.Entry { action: window.Window.window.importAction }
+                    SubMenu.Entry { action: window.Window.window.scriptAction }
                     MenuSeparator { }
-                    MenuItem { action: window.Window.window.exportAction; text: action.text + "    " + action.keySequence; enabled: roughCut.canExport }
-                    MenuItem { text: qsTr("导出 WAV…"); enabled: roughCut.canExport; onTriggered: exportWavDialog.open() }
-                    MenuItem { text: window.auxiliaryCollapsed ? qsTr("展开辅助栏") : qsTr("折叠辅助栏"); onTriggered: { window.auxiliaryCollapsed = !window.auxiliaryCollapsed; roughCut.setSessionState(Object.assign({}, roughCut.sessionState, { auxiliaryCollapsed: window.auxiliaryCollapsed })) } }
+                    SubMenu.Entry { action: window.Window.window.exportAction; enabled: roughCut.canExport }
+                    SubMenu.Entry { text: qsTr("导出 WAV…"); enabled: roughCut.canExport; onTriggered: exportWavDialog.open() }
+                    SubMenu.Entry { text: window.auxiliaryCollapsed ? qsTr("展开辅助栏") : qsTr("折叠辅助栏"); onTriggered: { window.auxiliaryCollapsed = !window.auxiliaryCollapsed; roughCut.setSessionState(Object.assign({}, roughCut.sessionState, { auxiliaryCollapsed: window.auxiliaryCollapsed })) } }
                     MenuSeparator { }
-                    MenuItem { action: roughCommand5; enabled: roughCut.canUndo && !roughCut.busy }
-                    MenuItem { action: roughCommand6; enabled: roughCut.canRedo && !roughCut.busy }
-                    MenuItem { text: qsTr("AI 复核"); enabled: roughCut.canAiReview; onTriggered: roughCut.startAiReview() }
-                    MenuItem { text: qsTr("辅助识别"); enabled: roughCut.resultCount > 0 && !roughCut.busy; onTriggered: roughCut.startAuxiliaryRecognition() }
-                    MenuItem { text: qsTr("设置…"); onTriggered: window.openSettings() }
-                    MenuItem { text: qsTr("重置布局"); onTriggered: window.resetLayout() }
+                    SubMenu.Entry { action: roughCommand5; enabled: roughCut.canUndo && !roughCut.busy }
+                    SubMenu.Entry { action: roughCommand6; enabled: roughCut.canRedo && !roughCut.busy }
+                    SubMenu.Entry { text: qsTr("AI 复核"); enabled: roughCut.canAiReview; onTriggered: roughCut.startAiReview() }
+                    SubMenu.Entry { text: qsTr("辅助识别"); enabled: roughCut.resultCount > 0 && !roughCut.busy; onTriggered: roughCut.startAuxiliaryRecognition() }
+                    SubMenu.Entry { text: qsTr("设置…"); onTriggered: window.openSettings() }
+                    SubMenu.Entry { text: qsTr("重置布局"); onTriggered: window.resetLayout() }
                 }
             }
+            MenuButton { text: qsTr("素材／文稿"); checkable: true; checked: !window.auxiliaryCollapsed; onClicked: window.auxiliaryCollapsed = !window.auxiliaryCollapsed }
             MenuButton { action: window.Window.window.importAction }
             MenuButton { action: window.Window.window.scriptAction }
             MenuButton { action: window.Window.window.saveAction }
@@ -267,10 +341,17 @@ Item {
         }
     }
 
+    InlineNoticeBanner {
+        id: staleNotice
+        anchors.left: parent.left; anchors.right: parent.right; anchors.top: analysisProgressDialog.bottom
+        message: roughCut.analysisStale ? qsTr("参考文案已修改，导出前需重新分析。") : ""
+        actionText: qsTr("重新分析")
+        onActionRequested: if (!roughCut.busy) window.requestAnalysis()
+    }
     SplitView {
         id: verticalSplit
         anchors.left: parent.left; anchors.right: parent.right
-        anchors.top: analysisProgressDialog.bottom; anchors.bottom: statusBar.top
+        anchors.top: staleNotice.bottom; anchors.bottom: statusBar.top
         orientation: Qt.Vertical
         handle: Rectangle { implicitWidth: 5; implicitHeight: 5; color: Theme.divider }
 
@@ -612,9 +693,7 @@ Item {
                                 onTapped: {
                                     window.hiddenTimelineSelection = -1
                                     resultList.currentIndex = resultRow.index
-                                    window.activateMonitor(1)
-                                    roughCut.locateResult(resultRow.recordingIndex)
-                                    resultList.forceActiveFocus(Qt.MouseFocusReason)
+                                    window.locate(resultRow.recordingIndex)
                                 }
                                 onDoubleTapped: { resultList.currentIndex = resultRow.index; window.resultDetailsExpanded = true }
                             }
@@ -641,6 +720,18 @@ Item {
                         Layout.fillWidth: true; Layout.margins: 8; spacing: 4
                         SubButton { text: qsTr("试听"); enabled: !!resultList.currentItem && !roughCut.busy; onClicked: window.auditionCurrent() }
                         SubButton { text: window.resultDetailsExpanded ? qsTr("收起详情") : qsTr("详情"); shortcutHint: "Enter"; enabled: !!resultList.currentItem; onClicked: window.resultDetailsExpanded = !window.resultDetailsExpanded }
+                        SubButton {
+                            id: batchButton
+                            text: qsTr("批量处理 ▾")
+                            enabled: roughCut.resultModel.reviewCount > 0 && !roughCut.busy
+                            onClicked: batchMenu.popup(batchButton, 0, height)
+                            SubMenu {
+                                id: batchMenu
+                                SubMenu.Entry { text: qsTr("标为保留"); onTriggered: { batchDialog.decision = "KEEP"; batchDialog.choice = text; batchDialog.open() } }
+                                SubMenu.Entry { text: qsTr("标为剪除"); onTriggered: { batchDialog.decision = "CUT"; batchDialog.choice = text; batchDialog.open() } }
+                                SubMenu.Entry { text: qsTr("恢复自动"); onTriggered: { batchDialog.decision = "auto"; batchDialog.choice = text; batchDialog.open() } }
+                            }
+                        }
                         Item { Layout.fillWidth: true }
                         SubToolButton { enabled: !!resultList.currentItem && resultList.currentItem.userOverride && !roughCut.busy; text: qsTr("恢复自动判断"); shortcutHint: "0"; icon.source: "icons/step-back.svg"; onClicked: window.restoreCurrent() }
                     }
@@ -674,7 +765,7 @@ Item {
                             objectName: "roughCutSequencePlay"
                             text: roughCut.timelineActive && !roughCut.timelinePaused ? qsTr("暂停") : qsTr("播放")
                             icon.source: roughCut.timelineActive && !roughCut.timelinePaused ? "icons/pause.svg" : "icons/play.svg"
-                            enabled: roughCut.canExport; implicitHeight: 30
+                            enabled: roughCut.mediaAvailable && roughCut.resultCount > 0 && !roughCut.busy; implicitHeight: 30
                             onClicked: { window.activateMonitor(1); roughCut.toggleTimelinePlay() }
                             contentItem: RowLayout {
                                 spacing: 5
@@ -741,7 +832,7 @@ Item {
         anchors.top: commandBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        height: roughCut.busy ? 42 : 0
+        height: roughCut.busy ? 54 : 0
         visible: roughCut.busy
         color: Theme.panelRaised
         z: 20
@@ -782,7 +873,7 @@ Item {
                             visible: roughCutAnalysisProgress.indeterminate
                             color: Theme.accent
                             SequentialAnimation on x {
-                                running: roughCutAnalysisProgress.indeterminate && analysisProgressDialog.visible
+                                running: Theme.animationsEnabled && roughCutAnalysisProgress.indeterminate && analysisProgressDialog.visible
                                 loops: Animation.Infinite
                                 NumberAnimation {
                                     from: -roughCutProgressIndeterminate.width

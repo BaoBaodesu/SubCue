@@ -383,7 +383,6 @@ if(SUBCUE_BUILD_APP)
         VERSION 1.0
         NO_IMPORT_SCAN
         QML_FILES
-            src/app/qml/Main.qml
             src/app/qml/AppRouter.qml
             src/app/qml/TtsTasksDialog.qml
             src/app/qml/VoicePreviewTransport.qml
@@ -391,7 +390,10 @@ if(SUBCUE_BUILD_APP)
             src/app/qml/VoiceLibraryDialog.qml
             src/app/qml/VoicePackagePanel.qml
             src/app/qml/VoiceCreationPanel.qml
+            src/app/qml/QuickVoicePanel.qml
+            src/app/qml/InlineNoticeBanner.qml
             src/app/qml/VoiceWorkspace.qml
+            src/app/qml/VoiceWorkspaces.qml
             src/app/qml/SubtitleWorkspace.qml
             src/app/qml/RoughCutWorkspace.qml
             src/app/qml/Theme.qml
@@ -402,6 +404,8 @@ if(SUBCUE_BUILD_APP)
             src/app/qml/MenuButton.qml
             src/app/qml/PrimaryButton.qml
             src/app/qml/SubButton.qml
+            src/app/qml/SubBusyIndicator.qml
+            src/app/qml/SubDialog.qml
             src/app/qml/SubToolButton.qml
             src/app/qml/SubTextField.qml
             src/app/qml/SubScrollBar.qml
@@ -477,7 +481,6 @@ if(SUBCUE_BUILD_APP)
             "${CMAKE_SOURCE_DIR}/tools/tts_engine_preflight.py"
             "${CMAKE_SOURCE_DIR}/licenses/NOTICE.txt"
             "${CMAKE_SOURCE_DIR}/docs/third-party-licenses.md"
-            "${CMAKE_SOURCE_DIR}/src/app/qml/Main.qml"
             "${CMAKE_SOURCE_DIR}/src/app/qml/AboutWindow.qml"
         )
         set(SUBCUE_PACKAGE_INFERENCE_ARGS

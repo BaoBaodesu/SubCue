@@ -569,7 +569,7 @@ void VoiceLibraryController::useBuiltinVoice(const QString &voiceId, bool curren
     for (const auto &value : builtinVoices()) if (value.toMap().value(QStringLiteral("id")).toString() == voiceId) name = value.toMap().value(QStringLiteral("name")).toString();
     if (name.isEmpty()) { status_ = QStringLiteral("该音色不在当前型号的官方目录中。"); emit changed(); return; }
     QString key, error;
-    auto metadata = context_->cloudConfig->resolveSynthesis(&key, &error);
+    auto metadata = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (metadata.isEmpty()) { status_ = error; catalog_ = {{QStringLiteral("state"), QStringLiteral("unavailable")}, {QStringLiteral("message"), error}}; emit changed(); return; }
     metadata.remove(QStringLiteral("cloudModelId"));
     metadata.insert(QStringLiteral("provider"), QStringLiteral("qwen-cloud"));
@@ -657,7 +657,7 @@ void VoiceLibraryController::previewCloudClone(const QString &url, const QString
         || !QDate::fromString(priceDate, Qt::ISODate).isValid() || QDate::fromString(priceDate, Qt::ISODate) > QDate::currentDate()) {
         status_ = QStringLiteral("前缀需为 1–10 位英文字母或数字；请填写有效单次价格、HTTPS 价格来源及不晚于今天的核对日期。"); emit changed(); return;
     }
-    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (binding.isEmpty()) { status_ = error; emit changed(); return; }
     QFile previous(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-enrollment.json")));
     QByteArray previousBytes;
@@ -725,7 +725,7 @@ void VoiceLibraryController::useCreatedCloudClone()
 {
     if (busy_ || !QStringList{QStringLiteral("created"), QStringLiteral("updated")}.contains(cloudClone_.value(QStringLiteral("state")).toString())) return;
     QString key, error;
-    if (context_->cloudConfig->resolveSynthesis(&key, &error) != cloudClone_.value(QStringLiteral("binding")).toObject()) { status_ = QStringLiteral("当前账号／型号与创建记录不同，请切回原配置后查询。"); emit changed(); return; }
+    if (context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error) != cloudClone_.value(QStringLiteral("binding")).toObject()) { status_ = QStringLiteral("当前账号／型号与创建记录不同，请切回原配置后查询。"); emit changed(); return; }
     discoverVoices(true, cloudClone_.value(QStringLiteral("voiceId")).toString());
 }
 
@@ -733,7 +733,7 @@ void VoiceLibraryController::confirmCloudClone(bool rightsAccepted, bool privacy
 {
     if (busy_ || cloudClone_.value(QStringLiteral("state")) != QStringLiteral("prepared")) return;
     if (!rightsAccepted || !privacyAccepted || !costAccepted) { status_ = QStringLiteral("请明确确认声音使用权、服务商读取与留存规则，以及本次创建费用。"); emit changed(); return; }
-    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (binding.isEmpty() || binding != cloudClone_.value(QStringLiteral("binding")).toObject()
         || context_->cloudConfig->load().value(QStringLiteral("revision")) != cloudClone_.value(QStringLiteral("configRevision"))) {
         cloudClone_ = {}; status_ = QStringLiteral("账号、凭据或配置已改变，请重新预览并确认。"); emit changed(); return;
@@ -810,7 +810,7 @@ void VoiceLibraryController::previewCloudDeletion(const QString &voiceId)
     if (!lock.tryLock(0)) { status_ = QStringLiteral("其它实例正在操作云端音色，请稍后重读记录。"); emit changed(); return; }
     reloadCloudClone();
     if (cloudClone_.value(QStringLiteral("state")) == QStringLiteral("unknown")) { status_ = QStringLiteral("上次云端音色操作结果不明，请先到控制台核对，不会自动重发。"); emit changed(); return; }
-    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (binding.isEmpty()) { status_ = error; emit changed(); return; }
     if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9_.-]{1,256}$")).match(voiceId).hasMatch()
         || !voiceId.startsWith(binding.value(QStringLiteral("model")).toString() + QLatin1Char('-'))
@@ -865,7 +865,7 @@ void VoiceLibraryController::confirmCloudVoiceMutation(const QString &voiceId, b
 {
     if (busy_ || cloudClone_.value(QStringLiteral("state")) != (update ? QStringLiteral("update_prepared") : QStringLiteral("delete_prepared"))) return;
     if (!accepted || voiceId != cloudClone_.value(QStringLiteral("voiceId")).toString()) { status_ = QStringLiteral("请完整输入目标 Voice ID，并完成本次操作的全部确认。"); emit changed(); return; }
-    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; const auto binding = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (binding.isEmpty() || binding != cloudClone_.value(QStringLiteral("binding")).toObject()
         || context_->cloudConfig->load().value(QStringLiteral("revision")) != cloudClone_.value(QStringLiteral("configRevision"))) {
         cloudClone_ = {}; status_ = QStringLiteral("账号、凭据或配置已改变，请重新预览操作。"); emit changed(); return;
@@ -964,7 +964,7 @@ void VoiceLibraryController::confirmCloudVoiceMutation(const QString &voiceId, b
 void VoiceLibraryController::discoverVoices(bool refresh, const QString &manualId)
 {
     if (busy_) return;
-    QString key, error; const auto metadata = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; const auto metadata = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     if (metadata.isEmpty()) { catalog_ = {{QStringLiteral("state"), error.contains(QStringLiteral("Workspace")) ? QStringLiteral("workspace_required") : QStringLiteral("unauthorized")}, {QStringLiteral("message"), error}}; status_ = error; emit changed(); return; }
     if (!manualId.isEmpty() && !QRegularExpression(QStringLiteral("^[A-Za-z0-9_.-]{1,256}$")).match(manualId).hasMatch()) { status_ = QStringLiteral("音色 ID 格式无效。"); emit changed(); return; }
     const auto identity = QCryptographicHash::hash(QJsonDocument(QJsonObject{{QStringLiteral("binding"), metadata}, {QStringLiteral("accounts"), context_->cloudConfig->load().value(QStringLiteral("accounts"))}}).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex();
@@ -1040,7 +1040,7 @@ void VoiceLibraryController::discoverVoices(bool refresh, const QString &manualI
 void VoiceLibraryController::useDiscoveredVoice(const QString &id)
 {
     if (busy_ || catalog_.value(QStringLiteral("state")) != QStringLiteral("success")) { status_ = QStringLiteral("请先刷新当前账号目录并确认审核状态。"); emit changed(); return; }
-    QString key, error; auto metadata = context_->cloudConfig->resolveSynthesis(&key, &error);
+    QString key, error; auto metadata = context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error);
     const auto identity = QCryptographicHash::hash(QJsonDocument(QJsonObject{{QStringLiteral("binding"), metadata}, {QStringLiteral("accounts"), context_->cloudConfig->load().value(QStringLiteral("accounts"))}}).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex();
     if (metadata.isEmpty() || identity != catalogIdentity_) { status_ = QStringLiteral("账号或型号已改变，请刷新目录；原绑定保留。"); emit changed(); return; }
     for (const auto &value : catalog_.value(QStringLiteral("rows")).toArray()) {
@@ -1070,7 +1070,7 @@ void VoiceLibraryController::previewCloudVoice(const QString &id)
     if (busy_) return;
     QString officialUrl;
     for (const auto &value : builtinVoices()) if (value.toMap().value(QStringLiteral("id")).toString() == id) officialUrl = value.toMap().value(QStringLiteral("previewUrl")).toString();
-    QString key, error; const auto metadata = officialUrl.isEmpty() ? context_->cloudConfig->resolveSynthesis(&key, &error)
+    QString key, error; const auto metadata = officialUrl.isEmpty() ? context_->cloudConfig->resolveSynthesis(synthesisModelId_, &key, &error)
         : QJsonObject{{QStringLiteral("provider"), QStringLiteral("official-catalog")}, {QStringLiteral("model"), QStringLiteral("qwen-audio-3.1-tts-flash")}, {QStringLiteral("catalogVersion"), QStringLiteral("2/2026-10-17")}};
     if (metadata.isEmpty()) { status_ = error; emit changed(); return; }
     const auto identity = QCryptographicHash::hash(QJsonDocument(metadata).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex();

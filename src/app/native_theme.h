@@ -12,11 +12,13 @@ namespace subcue {
 class NativeTheme final : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool expandedClientArea READ expandedClientArea CONSTANT)
+    Q_PROPERTY(bool animationsEnabled READ animationsEnabled CONSTANT)
 
 public:
     explicit NativeTheme(QObject *parent = nullptr);
 
     [[nodiscard]] bool expandedClientArea() const noexcept { return expandedClientArea_; }
+    [[nodiscard]] bool animationsEnabled() const noexcept { return animationsEnabled_; }
 
     Q_INVOKABLE void applyDarkTitleBar(
         QObject *windowObject,
@@ -41,6 +43,7 @@ private:
     QHash<QWindow *, AppliedState> applied_;
 #endif
     bool expandedClientArea_ = false;
+    bool animationsEnabled_ = true;
 };
 
 } // namespace subcue

@@ -1,4 +1,5 @@
 #include "tts/voice_package_store.h"
+#include "tts/reference_samples.h"
 
 #include "project/asset_file.h"
 #include "project/project_store.h"
@@ -573,10 +574,12 @@ QJsonObject readScheme(QSqlDatabase &db, const QString &id)
     links.addBindValue(id);
     if (!links.exec()) return {};
     while (links.next()) assets.append(readAsset(db, links.value(0).toString()));
-    return {{QStringLiteral("id"), query.value(0).toString()}, {QStringLiteral("name"), query.value(1).toString()},
+    QJsonObject scheme{{QStringLiteral("id"), query.value(0).toString()}, {QStringLiteral("name"), query.value(1).toString()},
         {QStringLiteral("transcript"), query.value(2).toString()}, {QStringLiteral("language"), query.value(3).toString()},
         {QStringLiteral("processing"), object(query.value(4).toByteArray())}, {QStringLiteral("quality"), object(query.value(5).toByteArray())},
         {QStringLiteral("createdAt"), query.value(6).toLongLong()}, {QStringLiteral("assets"), assets}};
+    scheme.insert(QStringLiteral("transcriptConfirmed"), !assets.isEmpty() && ReferenceSamples::transcriptConfirmed(scheme, assets.first().toObject()));
+    return scheme;
 }
 
 std::optional<QJsonObject> readVersion(QSqlDatabase &db, const QString &libraryPath, const QString &id, QString *error)

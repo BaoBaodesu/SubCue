@@ -2,6 +2,10 @@
 
 #include <QtCore/QLoggingCategory>
 
+namespace subcue {
+void installFileLogging(const QString &directory);
+}
+
 Q_DECLARE_LOGGING_CATEGORY(subcueLog)
 Q_DECLARE_LOGGING_CATEGORY(subcueMediaLog)
 Q_DECLARE_LOGGING_CATEGORY(subcuePlaybackLog)

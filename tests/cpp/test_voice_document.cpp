@@ -51,7 +51,7 @@ private slots:
     void gptSpeedRoundTripsAndInvalidatesOnlyItsSentence()
     {
         auto document = VoiceDocument::appendText(VoiceDocument::empty(), QStringLiteral("第一句。第二句。"));
-        auto items = document.value(QStringLiteral("segments")).toArray(); const auto original = items[0].toObject(); const auto untouched = items[1];
+        auto items = document.value(QStringLiteral("segments")).toArray(); auto original = items[0].toObject(); original.insert(QStringLiteral("provider"), QStringLiteral("gpt-local")); const auto untouched = items[1];
         auto item = original; item.insert(QStringLiteral("parameters"), QJsonObject{{QStringLiteral("speedFactor"), 0.85}});
         items[0] = item; document.insert(QStringLiteral("segments"), items); QString error;
         QVERIFY2(VoiceDocument::validate(document, &error), qPrintable(error));
@@ -72,7 +72,7 @@ private slots:
     void indexControlsRoundTripAndInvalidateOnlyTheirSentence()
     {
         auto document = VoiceDocument::appendText(VoiceDocument::empty(), QStringLiteral("第一句。第二句。"));
-        auto items = document.value(QStringLiteral("segments")).toArray(); const auto original = items[0].toObject(); const auto untouched = items[1];
+        auto items = document.value(QStringLiteral("segments")).toArray(); auto original = items[0].toObject(); original.insert(QStringLiteral("provider"), QStringLiteral("index-local")); const auto untouched = items[1];
         auto item = original; item.insert(QStringLiteral("parameters"), QJsonObject{{QStringLiteral("durationFactor"), 1.15}, {QStringLiteral("emotion"), QStringLiteral("happy")}, {QStringLiteral("emotionStrength"), 0.2}});
         items[0] = item; document.insert(QStringLiteral("segments"), items); QString error;
         QVERIFY2(VoiceDocument::validate(document, &error), qPrintable(error));
@@ -161,7 +161,7 @@ private slots:
         const auto connection = QUuid::createUuid().toString();
         {
             auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection); db.setDatabaseName(path); QVERIFY(db.open()); QSqlQuery query(db);
-            QVERIFY(query.exec(QStringLiteral("SELECT modules,schema_version FROM project"))); QVERIFY(query.next()); QVERIFY(!query.value(0).toString().contains(QStringLiteral("第一句"))); QCOMPARE(query.value(1).toInt(), 5);
+            QVERIFY(query.exec(QStringLiteral("SELECT modules,schema_version FROM project"))); QVERIFY(query.next()); QVERIFY(!query.value(0).toString().contains(QStringLiteral("第一句"))); QCOMPARE(query.value(1).toInt(), 6);
             QVERIFY(query.exec(QStringLiteral("SELECT count(*) FROM voice_segments"))); QVERIFY(query.next()); QCOMPARE(query.value(0).toInt(), 2);
         }
         QSqlDatabase::removeDatabase(connection);

@@ -32,6 +32,7 @@ public:
     Q_INVOKABLE void begin();
     Q_INVOKABLE void discard();
     Q_INVOKABLE QString addAccount(const QString &vendor);
+    Q_INVOKABLE QString addPreset(const QString &vendor);
     Q_INVOKABLE void editAccount(const QString &id, const QVariantMap &fields);
     Q_INVOKABLE void moveAccount(const QString &id, int direction);
     Q_INVOKABLE void removeAccount(const QString &id);
@@ -46,13 +47,17 @@ public:
     Q_INVOKABLE void discoverModels(const QString &accountId);
     Q_INVOKABLE void testConnection(const QString &accountId);
     Q_INVOKABLE void testCapability(const QString &modelId, const QString &voiceId = {});
+    Q_INVOKABLE void testAndSaveCapability(const QString &modelId, const QString &voiceId);
     Q_INVOKABLE QVariantList taskChoices(const QString &task) const;
+    Q_INVOKABLE QVariantList readyChoices(const QString &task) const;
     Q_INVOKABLE QString taskStatus(const QString &task) const;
     Q_INVOKABLE bool switchTask(const QString &task, const QString &model);
     Q_INVOKABLE void cancelDiscovery();
 signals:
     void changed();
 private:
+    void startCapabilityTest(const QString &modelId, const QString &voiceId, bool saveAfterTest);
+    bool saveTestedModel(const QJsonObject &account, const QJsonObject &model);
     void requestModels(const QString &accountId, bool discovery);
     void updateRow(const QString &table, const QString &id, const QVariantMap &fields, const QStringList &allowed);
     ApplicationContext *context_;

@@ -600,7 +600,7 @@ qint64 WasapiAudioDevice::fillBuffer()
                      available - static_cast<UINT32>(written), impl_->bytesPerFrame);
     }
     impl_->renderer->ReleaseBuffer(available, 0);
-    if (written <= 0) {
+    if (impl_->provider && written <= 0) {
         impl_->underrunFrames += available;
         if (impl_->underrunFrames == static_cast<qint64>(available)) {
             qCInfo(subcuePlaybackLog) << "Audio underrun: decoder has not primed the ring buffer yet";

@@ -9,6 +9,7 @@ namespace subcue {
 
 class XmemlExporter final {
 public:
+    [[nodiscard]] static bool supportsSourceFrameRate(int numerator, int denominator);
     [[nodiscard]] static bool validate(const RoughCutExportRequest &request,
                                        QString *errorMessage = nullptr);
     [[nodiscard]] static QByteArray build(const RoughCutExportRequest &request);

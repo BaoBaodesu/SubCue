@@ -15,6 +15,8 @@ public:
     static QString spokenText(const QJsonObject &document, const QJsonObject &segment);
     static QString effectiveVoiceVersion(const QJsonObject &document, const QJsonObject &segment);
     static QJsonObject setDefaultVoice(QJsonObject document, const QString &versionId);
+    static QJsonObject effectiveParameters(const QJsonObject &item);
+    static bool adoptedTakeMatches(const QJsonObject &document, const QJsonObject &item);
     static QByteArray inputKey(const QJsonObject &document, const QJsonObject &segment);
     static QJsonObject appendText(QJsonObject document, const QString &text);
     static QJsonObject appendStructured(QJsonObject document, const QJsonObject &incoming, QString *error);

@@ -7,7 +7,7 @@ namespace subcue {
 
 class MediaProbe final {
 public:
-    [[nodiscard]] static ProbeResult probe(const QString &path);
+    [[nodiscard]] static ProbeResult probe(const QString &path, const std::atomic<bool> *cancel = nullptr);
     [[nodiscard]] static ProbeResult verifyFrameRate(const QString &path, const std::atomic<bool> *cancel);
 };
 

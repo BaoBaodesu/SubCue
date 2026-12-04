@@ -40,7 +40,7 @@ QJsonArray VoiceAudio::plan(const QString &project, const QJsonObject &document,
         const auto take = item.value(QStringLiteral("selectedTake")).toObject();
         const auto reject = [&](const QString &message) { if (problemSegment) *problemSegment = id; fail(error, message); };
         if (take.isEmpty() || !assets.contains(take.value(QStringLiteral("id")).toString())) { reject(QStringLiteral("该句缺少选中 Take，不能静默漏句。")); return {}; }
-        if (!allowStale && VoiceDocument::inputKey(document, item) != QByteArray::fromHex(take.value(QStringLiteral("inputKey")).toString().toLatin1())) { reject(QStringLiteral("选中 Take 已过期，请明确确认后导出。")); return {}; }
+        if (!allowStale && !VoiceDocument::adoptedTakeMatches(document, item)) { reject(QStringLiteral("已采用的录音已过期，请确认后导出。")); return {}; }
         const auto rate = take.value(QStringLiteral("sampleRate")).toInt();
         const auto start = qRound64(take.value(QStringLiteral("trimStart")).toString().toDouble() * 48000 / rate);
         const auto end = qRound64(take.value(QStringLiteral("trimEnd")).toString().toDouble() * 48000 / rate);

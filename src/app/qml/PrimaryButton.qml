@@ -5,7 +5,7 @@ import QtQuick.Controls
 Button {
     id: control
     property string shortcutHint: action ? (action.keySequence || String(action.shortcut || "")) : ""
-    ToolTip.visible: hovered
+    ToolTip.visible: hovered && shortcutHint !== ""
     ToolTip.delay: 600
     ToolTip.text: text + (shortcutHint ? "  " + shortcutHint : "")
     implicitHeight: 30

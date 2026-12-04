@@ -22,11 +22,13 @@ public:
     [[nodiscard]] int indexOf(const QString &id) const noexcept;
 
     void setSubtitles(QList<Subtitle> subtitles);
+    void setSubtitles(QList<Subtitle> subtitles, bool invalidateHistory);
     bool insertSubtitle(int index, Subtitle subtitle);
     std::optional<Subtitle> takeSubtitle(const QString &id, int *index = nullptr);
     bool replaceSubtitle(const QString &id, Subtitle subtitle);
 
 signals:
+    void historyInvalidated();
     void aboutToReset();
     void reset();
     void aboutToInsert(int index);

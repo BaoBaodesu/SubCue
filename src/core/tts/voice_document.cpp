@@ -94,7 +94,8 @@ bool VoiceDocument::validate(const QJsonObject &document, QString *error)
                 bool validCount = false, validStart = false, validEnd = false;
                 const auto count = take.value(QStringLiteral("sampleCount")).toString().toLongLong(&validCount);
                 const auto start = take.value(QStringLiteral("trimStart")).toString().toLongLong(&validStart), end = take.value(QStringLiteral("trimEnd")).toString().toLongLong(&validEnd);
-                if (QUuid(take.value(QStringLiteral("id")).toString()).isNull() || !validCount || !validStart || !validEnd || count <= 0 || start < 0 || end <= start || end > count
+                if ((take.contains(QStringLiteral("source")) && take.value(QStringLiteral("source")) != QStringLiteral("importedAsset"))
+                    || QUuid(take.value(QStringLiteral("id")).toString()).isNull() || !validCount || !validStart || !validEnd || count <= 0 || start < 0 || end <= start || end > count
                     || take.value(QStringLiteral("sampleRate")).toInt() <= 0 || !take.value(QStringLiteral("manualCrop")).isBool()
                     || QByteArray::fromHex(take.value(QStringLiteral("inputKey")).toString().toLatin1()).size() != 32)
                     return fail(error, QStringLiteral("选中 Take 或人工裁切范围无效。"));
@@ -169,18 +170,44 @@ QString VoiceDocument::spokenText(const QJsonObject &document, const QJsonObject
     }
     return text;
 }
+QJsonObject VoiceDocument::effectiveParameters(const QJsonObject &item)
+{
+    auto parameters = item.value(QStringLiteral("parameters")).toObject();
+    const auto provider = item.value(QStringLiteral("provider")).toString();
+    if (provider != QStringLiteral("index-local")) {
+        parameters.remove(QStringLiteral("durationFactor"));
+        parameters.remove(QStringLiteral("emotion"));
+        parameters.remove(QStringLiteral("emotionStrength"));
+    }
+    if (provider != QStringLiteral("gpt-local") && provider != QStringLiteral("qwen-cloud"))
+        parameters.remove(QStringLiteral("speedFactor"));
+    else if (!parameters.contains(QStringLiteral("speedFactor")) && item.value(QStringLiteral("inheritedSpeedFactor")).isDouble())
+        parameters.insert(QStringLiteral("speedFactor"), item.value(QStringLiteral("inheritedSpeedFactor")));
+    return parameters;
+}
 QByteArray VoiceDocument::inputKey(const QJsonObject &document, const QJsonObject &item)
 {
     QJsonObject input{{QStringLiteral("spokenText"), spokenText(document, item)},
         {QStringLiteral("provider"), item.value(QStringLiteral("provider"))}, {QStringLiteral("model"), item.value(QStringLiteral("model"))},
         {QStringLiteral("modelVersion"), item.value(QStringLiteral("modelVersion"))}, {QStringLiteral("language"), item.value(QStringLiteral("language"))},
-        {QStringLiteral("voiceVersionId"), effectiveVoiceVersion(document, item)}, {QStringLiteral("parameters"), item.value(QStringLiteral("parameters"))}};
+        {QStringLiteral("voiceVersionId"), effectiveVoiceVersion(document, item)}, {QStringLiteral("parameters"), effectiveParameters(item)}};
     if (!item.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()) {
         input.insert(QStringLiteral("voicePackageId"), item.value(QStringLiteral("voicePackageId")));
         input.insert(QStringLiteral("referenceSchemeId"), item.value(QStringLiteral("referenceSchemeId")));
         input.insert(QStringLiteral("engineBindingId"), item.value(QStringLiteral("engineBindingId")));
     }
     return QCryptographicHash::hash(QJsonDocument(input).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+}
+bool VoiceDocument::adoptedTakeMatches(const QJsonObject &document, const QJsonObject &item)
+{
+    const auto take = item.value(QStringLiteral("selectedTake")).toObject();
+    const auto takeId = take.value(QStringLiteral("id")).toString();
+    if (takeId.isEmpty()) return false;
+    const auto hash = QString::fromLatin1(inputKey(document, item).toHex());
+    const auto playback = item.value(QStringLiteral("engineSwitchPlayback")).toObject();
+    return take.value(QStringLiteral("inputKey")).toString() == hash
+        || (playback.value(QStringLiteral("takeId")).toString() == takeId
+            && playback.value(QStringLiteral("inputKey")).toString() == hash);
 }
 QString VoiceDocument::effectiveVoiceVersion(const QJsonObject &document, const QJsonObject &item)
 {

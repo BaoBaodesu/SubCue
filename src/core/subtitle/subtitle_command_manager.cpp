@@ -36,12 +36,25 @@ SubtitleCommandManager::SubtitleCommandManager(SubtitleDocument *document, QObje
     : QObject(parent), document_(document), stack_(this)
 {
     Q_ASSERT(document_);
-    connect(document_, &SubtitleDocument::aboutToReset, this, &SubtitleCommandManager::clear);
+    connect(document_, &SubtitleDocument::historyInvalidated, this, &SubtitleCommandManager::clear);
     connect(&stack_, &QUndoStack::canUndoChanged, this, &SubtitleCommandManager::canUndoChanged);
     connect(&stack_, &QUndoStack::canRedoChanged, this, &SubtitleCommandManager::canRedoChanged);
 }
 
 bool SubtitleCommandManager::canUndo() const noexcept { return stack_.canUndo(); }
+void SubtitleCommandManager::replaceAll(QList<Subtitle> updated, const QString &commandText, std::function<void(bool)> applyState)
+{
+    stack_.push(new SubtitleCommand(commandText,
+        [document = document_, updated = std::move(updated), applyState] {
+            applyState(true);
+            document->setSubtitles(updated, false);
+        },
+        [document = document_, previous = document_->subtitles(), applyState] {
+            applyState(false);
+            document->setSubtitles(previous, false);
+        }));
+}
+
 bool SubtitleCommandManager::canRedo() const noexcept { return stack_.canRedo(); }
 QUndoStack *SubtitleCommandManager::stack() noexcept { return &stack_; }
 

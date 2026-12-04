@@ -71,6 +71,13 @@ std::optional<ProjectStorageAdapter::Snapshot> ProjectManager::open(
     const QString &path, ProjectStorageAdapter::Format format, QString *error, const QByteArray &expectedVersion,
     bool recoverTasks, int *recoveredTasks)
 {
+    return open(path, format, error, expectedVersion, recoverTasks, recoveredTasks, {});
+}
+
+std::optional<ProjectStorageAdapter::Snapshot> ProjectManager::open(
+    const QString &path, ProjectStorageAdapter::Format format, QString *error, const QByteArray &expectedVersion,
+    bool recoverTasks, int *recoveredTasks, std::unique_ptr<QLockFile> heldLock)
+{
     auto snapshot = ProjectStorageAdapter(path, format).load(error);
     if (!snapshot) return {};
     const QString resolved = QFileInfo(path).canonicalFilePath();
@@ -78,8 +85,8 @@ std::optional<ProjectStorageAdapter::Snapshot> ProjectManager::open(
         if (error) *error = QStringLiteral("工程文件在打开期间被移除，当前会话未切换。");
         return {};
     }
-    std::unique_ptr<QLockFile> lock;
-    if (resolved != path_ || !sessionLock_) {
+    auto lock = std::move(heldLock);
+    if (!lock && (resolved != path_ || !sessionLock_)) {
         lock = std::make_unique<QLockFile>(resolved + QStringLiteral(".session.lock"));
         // 工程会话可能持续数小时，不能仅因锁文件较旧就夺取活跃会话。
         lock->setStaleLockTime(0);

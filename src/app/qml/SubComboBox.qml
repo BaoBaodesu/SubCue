@@ -66,13 +66,13 @@ ComboBox {
 
     delegate: ItemDelegate {
         id: itemDelegate
+        required property int index
         width: ListView.view.width
         implicitHeight: 26
         highlighted: control.highlightedIndex === index
 
         contentItem: Text {
-            text: control.textRole && modelData && modelData[control.textRole] !== undefined
-                  ? modelData[control.textRole] : modelData
+            text: control.textAt(itemDelegate.index)
             font: control.font
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter

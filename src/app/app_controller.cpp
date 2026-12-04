@@ -402,8 +402,11 @@ void AppController::loadMediaPath(const QString &path)
         setStatus(QStringLiteral("媒体读取失败：%1").arg(std::get<AppError>(probed).userMessage()));
         return;
     }
-    const MediaInfo info = std::get<MediaInfo>(probed);
+    loadProbedMedia(path, std::get<MediaInfo>(probed));
+}
 
+void AppController::loadProbedMedia(const QString &path, const MediaInfo &info)
+{
     stop();
     IAudioDevice *device = context_->audioDevice.get();
     if (ownsSharedAudio_ && device) {
@@ -418,7 +421,10 @@ void AppController::loadMediaPath(const QString &path)
                 (void)device->start(playback_.outputSampleRate(), playback_.outputChannels(), nullptr);
             }
         }
-        if (device) device->setPlaybackRate(playbackRate_);
+        if (device) {
+            device->pause();
+            device->setPlaybackRate(playbackRate_);
+        }
     }
 
     AppError openError(ErrorDomain::Media, 0, QString());
@@ -480,6 +486,9 @@ void AppController::loadMediaPath(const QString &path)
 
     if (!device) {
         setStatus(QStringLiteral("已加载：%1").arg(mediaName()));
+    } else if (device->isHardware() && device->isStarted() && !hasVideo_) {
+        const auto &audio = info.streams.at(info.audioStreamIndex);
+        setStatus(QStringLiteral("已加载：%1（%2 Hz，%3 声道）").arg(mediaName()).arg(audio.sampleRate).arg(audio.channels));
     } else if (device->isHardware() && device->isStarted()) {
         setStatus(QStringLiteral("已加载：%1（%2s，%3 fps）")
                       .arg(mediaName())
@@ -618,6 +627,8 @@ bool AppController::saveCurrentProject()
 
 void AppController::applyProject(const Project &project, const QString &path, bool available)
 {
+    if (importCancel_) importCancel_->store(true);
+    preparedImport_ = {};
     stop();
     stopAlignmentWorker();
     stopOmniReviewWorker();
@@ -865,36 +876,126 @@ bool AppController::canImportFiles(const QList<QUrl> &urls) const
     });
 }
 
+AppController::PreparedImport AppController::probeImport(const QList<QUrl> &urls, const QStringList &paths, const std::atomic<bool> *cancel)
+{
+    PreparedImport prepared;
+    prepared.urls = urls;
+    for (const auto &path : paths) {
+        if (cancel && cancel->load()) break;
+        const QFileInfo fileInfo(path);
+        const auto suffix = fileInfo.suffix().toLower();
+        const bool media = isMediaPath(path);
+        QFile file(path);
+        if (!fileInfo.isFile() || (!media && suffix != QLatin1String("txt") && suffix != QLatin1String("srt") && suffix != QLatin1String("docx"))
+            || !file.open(QIODevice::ReadOnly)) {
+            prepared.error = QStringLiteral("无法导入：%1。请选择可读取的本地素材或文稿。").arg(path);
+            break;
+        }
+        file.close();
+        if (!media || prepared.media.contains(path)) continue;
+        const auto bytes = fileInfo.size();
+        const auto modified = fileInfo.lastModified();
+        auto result = MediaProbe::probe(path, cancel);
+        if (const auto *error = std::get_if<AppError>(&result)) {
+            prepared.error = QStringLiteral("无法导入 %1：%2").arg(fileInfo.fileName(), error->userMessage());
+            break;
+        }
+        auto &info = std::get<MediaInfo>(result);
+        if (info.videoStreamIndex < 0 && info.audioStreamIndex < 0) {
+            prepared.error = QStringLiteral("无法导入 %1：没有可用的音频或视频流。").arg(fileInfo.fileName());
+            break;
+        }
+        prepared.media.insert(path, PreparedMedia{std::move(info), bytes, modified});
+    }
+    return prepared;
+}
+
 bool AppController::validateImportFiles(const QList<QUrl> &urls)
 {
     if (urls.isEmpty() || busy_) return false;
+    QStringList paths;
+    for (const auto &url : urls) paths.append(localPath(url));
+    auto prepared = probeImport(urls, paths, nullptr);
+    if (!prepared.error.isEmpty()) {
+        setStatus(prepared.error);
+        return false;
+    }
+    preparedImport_ = std::move(prepared);
+    return true;
+}
+
+void AppController::prepareImportFiles(const QList<QUrl> &urls)
+{
+    if (urls.isEmpty() || busy_ || shuttingDown_) return;
+    if (importCancel_) importCancel_->store(true);
+    preparedImport_ = {};
+    importCancel_ = std::make_shared<std::atomic<bool>>(false);
+    QStringList paths;
+    for (const auto &url : urls) paths.append(localPath(url));
+    const QPointer<AppController> self(this);
+    setStatus(QStringLiteral("正在检查导入文件…"));
+    backgroundTasks_.start([self, cancel = importCancel_, urls, paths] {
+        auto prepared = probeImport(urls, paths, cancel.get());
+        if (!self || cancel->load()) return;
+        QMetaObject::invokeMethod(self.data(), [self, cancel, prepared = std::move(prepared)]() mutable {
+            if (!self || cancel->load() || self->shuttingDown_ || self->busy_) return;
+            if (!prepared.error.isEmpty()) {
+                self->setStatus(prepared.error);
+                return;
+            }
+            const auto imported = prepared.urls;
+            self->preparedImport_ = std::move(prepared);
+            self->setStatus(QStringLiteral("文件已通过导入检查。"));
+            emit self->importFilesPrepared(imported);
+        }, Qt::QueuedConnection);
+    });
+}
+
+bool AppController::validateTimedSubtitleImport(const QList<QUrl> &urls)
+{
+    bool found = false;
     for (const auto &url : urls) {
         const QString path = localPath(url);
-        QFile file(path);
-        if (!canImportFiles({url}) || !file.open(QIODevice::ReadOnly)) {
-            setStatus(QStringLiteral("无法导入：%1。请选择可读取的本地素材或文稿。").arg(path));
+        if (QFileInfo(path).suffix().compare(QStringLiteral("srt"), Qt::CaseInsensitive) != 0) continue;
+        if (found) {
+            setStatus(QStringLiteral("一次只能导入一个保留时间码的 SRT 文件。"));
             return false;
         }
-        if (isMediaPath(path)) {
-            const ProbeResult probed = MediaProbe::probe(path);
-            if (std::holds_alternative<AppError>(probed)) {
-                setStatus(QStringLiteral("无法导入 %1：%2").arg(QFileInfo(path).fileName(), std::get<AppError>(probed).userMessage()));
-                return false;
-            }
-            const auto &info = std::get<MediaInfo>(probed);
-            if (info.videoStreamIndex < 0 && info.audioStreamIndex < 0) {
-                setStatus(QStringLiteral("无法导入 %1：没有可用的音频或视频流。").arg(QFileInfo(path).fileName()));
-                return false;
-            }
+        found = true;
+        QString error;
+        const QString content = readTextFile(path, &error);
+        if (!error.isEmpty() || !SrtParser::parseTimed(content, &error)) {
+            setStatus(error);
+            return false;
         }
     }
-    return true;
+    return found;
 }
 
 void AppController::importFiles(const QList<QUrl> &urls)
 {
+    importFiles(urls, false);
+}
+
+void AppController::importFiles(const QList<QUrl> &urls, bool keepSrtTimes)
+{
+    if (busy_) return;
+    if (keepSrtTimes && ((preparedImport_.urls != urls && !validateImportFiles(urls)) || !validateTimedSubtitleImport(urls))) return;
+    const auto prepared = std::exchange(preparedImport_, {});
+    const bool hasPrepared = prepared.urls == urls;
+    if (hasPrepared) {
+        for (auto entry = prepared.media.cbegin(); entry != prepared.media.cend(); ++entry) {
+            const QFileInfo current(entry.key());
+            if (!current.isFile() || current.size() != entry->bytes || current.lastModified() != entry->modified) {
+                setStatus(QStringLiteral("导入前素材已变化，请重新选择：%1").arg(current.fileName()));
+                return;
+            }
+        }
+    }
     QString firstMedia;
+    MediaInfo firstMediaInfo;
     QString firstScript;
+    QUrl timedSubtitle;
     QStringList failures;
     for (const QUrl &url : urls) {
         const QString path = localPath(url);
@@ -903,7 +1004,7 @@ void AppController::importFiles(const QList<QUrl> &urls)
             continue;
         }
         if (isMediaPath(path)) {
-            const ProbeResult probed = MediaProbe::probe(path);
+            const ProbeResult probed = hasPrepared ? ProbeResult(prepared.media.constFind(path).value().info) : MediaProbe::probe(path);
             if (std::holds_alternative<AppError>(probed)) {
                 failures.append(QStringLiteral("%1：%2").arg(QFileInfo(path).fileName(),
                     std::get<AppError>(probed).userMessage()));
@@ -916,7 +1017,10 @@ void AppController::importFiles(const QList<QUrl> &urls)
             }
             rememberProjectFile(path, info.videoStreamIndex >= 0 ? QStringLiteral("视频") : QStringLiteral("音频"),
                                 info.duration.milliseconds());
-            if (firstMedia.isEmpty()) firstMedia = path;
+            if (firstMedia.isEmpty()) {
+                firstMedia = path;
+                firstMediaInfo = info;
+            }
         } else {
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) {
@@ -924,10 +1028,13 @@ void AppController::importFiles(const QList<QUrl> &urls)
                 continue;
             }
             rememberProjectFile(path, QStringLiteral("文稿"));
-            if (firstScript.isEmpty()) firstScript = path;
+            if (keepSrtTimes && QFileInfo(path).suffix().compare(QStringLiteral("srt"), Qt::CaseInsensitive) == 0)
+                timedSubtitle = url;
+            else if (firstScript.isEmpty()) firstScript = path;
         }
     }
-    if (!firstMedia.isEmpty()) loadMediaPath(firstMedia);
+    if (!firstMedia.isEmpty()) loadProbedMedia(firstMedia, firstMediaInfo);
+    if (!timedSubtitle.isEmpty()) importTimedSubtitles(timedSubtitle);
     if (!firstScript.isEmpty()) importScriptPath(firstScript);
     if (!failures.isEmpty()) {
         setStatus(QStringLiteral("以下文件未能导入：%1").arg(failures.join(QStringLiteral("；"))));
@@ -1129,10 +1236,8 @@ void AppController::acceptOmniSubtitleSuggestion(int row)
     const QString suggested = cue.metadata.value(QStringLiteral("omniSuggestedText")).toString();
     cue.metadata.insert(QStringLiteral("omniReviewStatus"),
         omniReviewStatusName(OmniReviewStatus::Accepted));
-    document_.replaceSubtitle(cue.id, cue);
-    if (!suggested.trimmed().isEmpty() && suggested != cue.text) {
-        commands_.editText(cue.id, suggested);
-    }
+    if (!suggested.trimmed().isEmpty()) cue.text = suggested;
+    commands_.replaceMany({cue}, QStringLiteral("采纳 AI 字幕建议"));
     setStatus(QStringLiteral("已接受 AI 字幕建议。"));
 }
 
@@ -1142,7 +1247,7 @@ void AppController::ignoreOmniSubtitleSuggestion(int row)
     Subtitle cue = document_.subtitles().at(row);
     cue.metadata.insert(QStringLiteral("omniReviewStatus"),
         omniReviewStatusName(OmniReviewStatus::Ignored));
-    document_.replaceSubtitle(cue.id, cue);
+    commands_.replaceMany({cue}, QStringLiteral("忽略 AI 字幕建议"));
     setStatus(QStringLiteral("已忽略 AI 字幕建议。"));
 }
 
@@ -1544,6 +1649,10 @@ void AppController::nudgeCurrentStart(int frames)
     if (!cue.isTimed()) {
         return;
     }
+    if (cue.end.microseconds() < 250000) {
+        setStatus(QStringLiteral("该字幕太短，无法按帧微调起点。"));
+        return;
+    }
     const qint64 startUs = std::clamp(cue.start.microseconds() + static_cast<qint64>(std::llround(frames * 1000000.0 / std::max(1.0, fps_))), qint64{0}, cue.end.microseconds() - 250000);
     (void)applyCueEdit(cue.id, cue.text, startUs, cue.end.microseconds());
 }
@@ -1556,6 +1665,10 @@ void AppController::nudgeCurrentEnd(int frames)
     }
     const Subtitle &cue = document_.subtitles().at(row);
     if (!cue.isTimed()) {
+        return;
+    }
+    if (durationUs_ < 250000 || cue.start.microseconds() > durationUs_ - 250000) {
+        setStatus(QStringLiteral("当前没有可微调字幕终点的有效区间。"));
         return;
     }
     const qint64 endUs = std::clamp(cue.end.microseconds() + static_cast<qint64>(std::llround(frames * 1000000.0 / std::max(1.0, fps_))), cue.start.microseconds() + 250000, durationUs_);
@@ -1955,13 +2068,6 @@ int AppController::nextSettingsRequestId()
     return ++settingsRequestId_;
 }
 
-void AppController::testAiConnection(const QString &apiKey, int requestId, bool ignoreSaved)
-{
-    Q_UNUSED(apiKey); Q_UNUSED(ignoreSaved);
-    emit aiConnectionTestFinished({{QStringLiteral("requestId"), requestId}, {QStringLiteral("success"), false},
-        {QStringLiteral("error"), QStringLiteral("旧密钥测试入口已停用，请在 AI 服务中测试统一账号。")}});
-}
-
 void AppController::testAsrConnection(const QVariantMap &values, const QString &apiKey, int requestId)
 {
     QJsonObject settings = context_->settings;
@@ -2011,6 +2117,12 @@ bool AppController::saveSettings(
         || values.value(QStringLiteral("clearAiApiKey")).toBool() || values.value(QStringLiteral("clearVoiceApiKey")).toBool()) {
         setStatus(QStringLiteral("旧密钥入口已停用，请在 AI 云端与模型中管理账号密钥。")); return false;
     }
+    for (const auto &key : {QStringLiteral("fontColor"), QStringLiteral("outlineColor")}) {
+        if (values.contains(key) && !QColor(values.value(key).toString()).isValid()) {
+            setStatus(QStringLiteral("文字色或描边色无效，请输入有效颜色，例如 #FFFFFF。"));
+            return false;
+        }
+    }
     for (auto iterator = values.cbegin(); iterator != values.cend(); ++iterator) {
         if (droppedKeys.contains(iterator.key()) || iterator.key().startsWith(QLatin1String("ttsCloud"))
             || iterator.key() == QLatin1String("ttsConnections") || iterator.key() == QLatin1String("ttsActiveConnection")) continue;
@@ -2040,12 +2152,6 @@ bool AppController::saveSettings(
     return true;
 }
 
-QString AppController::aiKeySource(const QString &uiKey, bool ignoreSaved) const
-{
-    Q_UNUSED(uiKey); Q_UNUSED(ignoreSaved);
-    return QStringLiteral("旧入口已停用，请使用统一账号");
-}
-
 QString AppController::credentialStatus(const QString &credentialId) const
 {
     return context_->credentials.exists(credentialId)
@@ -2056,14 +2162,17 @@ QString AppController::requestCredentialStatus(const QString &credentialId, int 
 {
     const QPointer<AppController> self(this);
     const auto store = context_->credentials;
-    QThreadPool::globalInstance()->start([self, store, credentialId, requestId] {
+    if (shuttingDown_) return QStringLiteral("正在关闭");
+    backgroundTasks_.start([self, store, credentialId, requestId, cancel = &backgroundCancel_] {
+        if (cancel->load()) return;
         QElapsedTimer timer;
         timer.start();
         const QString status = store.exists(credentialId)
             ? QStringLiteral("已安全保存") : QStringLiteral("尚未配置");
         qCInfo(subcueAppLog) << "credential_status elapsed_ms=" << timer.elapsed();
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, credentialId, status, requestId] {
-            if (self) emit self->credentialStatusReady(credentialId, status, requestId);
+        if (cancel->load() || !self) return;
+        QMetaObject::invokeMethod(self.data(), [self, credentialId, status, requestId] {
+            if (self && !self->shuttingDown_) emit self->credentialStatusReady(credentialId, status, requestId);
         }, Qt::QueuedConnection);
     });
     return QStringLiteral("正在查询…");
@@ -2200,6 +2309,7 @@ void AppController::shutdown()
 {
     if (shuttingDown_) return;
     shuttingDown_ = true;
+    if (importCancel_) importCancel_->store(true);
     backgroundCancel_ = true;
     backgroundTasks_.clear();
     alignmentCancel_ = true;
@@ -2221,9 +2331,6 @@ void AppController::shutdown()
     if (timelineItem_) timelineItem_->setWaveform({});
     if (context_ && context_->audioDevice) {
         context_->audioDevice->stop();
-    }
-    if (context_) {
-        (void)context_->settingsManager.save(context_->settings);
     }
 }
 
@@ -2684,23 +2791,37 @@ void AppController::finishAlignment(quint64 generation, AlignmentRunResult resul
     const bool completedReview = reviewRun_;
     QList<Subtitle> cues;
     cues.reserve(output.result.subtitles.size());
-    for (const Subtitle &subtitle : output.result.subtitles) {
-        cues.append(subtitle);
+    for (Subtitle subtitle : output.result.subtitles) {
+        stampMultilineFlag(&subtitle);
+        cues.append(std::move(subtitle));
     }
-    applySubtitles(cues);
-    lastOutputPaths_ = output.outputPaths;
+    struct AlignmentState {
+        QVector<TranscriptWord> words;
+        QJsonValue script;
+        QJsonValue settings;
+        QString selected;
+        bool completed;
+    };
+    const AlignmentState before{alignmentWords_, projectData_.state.value(QStringLiteral("analysisScriptText")),
+        projectData_.state.value(QStringLiteral("analysisSettings")), selectedCueId_, alignmentCompleted_};
+    const AlignmentState after{std::move(output.words), scriptText_, context_->settings,
+        cues.isEmpty() ? QString() : cues.first().id, true};
+    commands_.replaceAll(std::move(cues), completedReview ? QStringLiteral("复核字幕") : QStringLiteral("自动打轴"),
+        [this, before, after](bool forward) {
+            const auto &state = forward ? after : before;
+            alignmentWords_ = state.words;
+            projectData_.state.insert(QStringLiteral("analysisScriptText"), state.script);
+            projectData_.state.insert(QStringLiteral("analysisSettings"), state.settings);
+            selectedCueId_ = state.selected;
+            alignmentCompleted_ = state.completed;
+            ++alignmentEvidenceGeneration_;
+            emit canReviewChanged();
+            emit canOmniReviewChanged();
+        });
+    lastOutputPaths_ = std::move(output.outputPaths);
     mediaInfo_ = output.mediaInfo;
-    alignmentWords_ = output.words;
-    projectData_.state.insert(QStringLiteral("analysisScriptText"), scriptText_);
-    projectData_.state.insert(QStringLiteral("analysisSettings"), context_->settings);
-    ++alignmentEvidenceGeneration_;
     setBusy(false);
     setCanExport(!output.result.exportableSubtitles().isEmpty());
-    if (!alignmentCompleted_) {
-        alignmentCompleted_ = true;
-        emit canReviewChanged();
-        emit canOmniReviewChanged();
-    }
     setStatus(QStringLiteral("%1完成：已定位 %2 条，低置信 %3 条，音频未检出 %4 条")
                   .arg(completedReview ? QStringLiteral("复核") : QStringLiteral("打轴"))
                   .arg(output.result.exportableSubtitles().size())
@@ -2757,7 +2878,7 @@ QString AppController::localPath(const QUrl &url) const
     return QDir::isAbsolutePath(text) ? QDir::fromNativeSeparators(text) : QString();
 }
 
-bool AppController::isMediaPath(const QString &path) const
+bool AppController::isMediaPath(const QString &path)
 {
     return kMediaExtensions.contains(QFileInfo(path).suffix().prepend(QLatin1Char('.')).toLower());
 }

@@ -290,6 +290,18 @@ void registerSubCueQmlItems()
 }
 #endif
 
+bool verifySynthesisFixture(ApplicationContext *context, const QString &account)
+{
+    const auto settings = context->cloudConfig->load();
+    const auto revision = settings.value(QStringLiteral("revision")).toInteger();
+    for (const auto &value : settings.value(QStringLiteral("models")).toArray()) {
+        const auto model = value.toObject();
+        if (model.value(QStringLiteral("accountId")).toString() == account
+            && model.value(QStringLiteral("adapter")).toString() == QLatin1String("qwen-tts"))
+            return context->cloudConfig->markModelVerified(model.value(QStringLiteral("id")).toString(), revision);
+    }
+    return false;
+}
 QString configureUnifiedSynthesis(ApplicationContext *context)
 {
     CloudSettingsController cloud(context); cloud.begin();
@@ -298,7 +310,7 @@ QString configureUnifiedSynthesis(ApplicationContext *context)
     const auto model = cloud.addModel(account, QStringLiteral("qwen-audio-3.1-tts-flash"), QStringLiteral("qwen-tts"));
     cloud.editModel(model, {{QStringLiteral("workspace"), QStringLiteral("mock-space")}});
     cloud.bindModel(QStringLiteral("speechSynthesis"), model);
-    return cloud.save() ? account : QString();
+    return cloud.save() && verifySynthesisFixture(context, account) ? account : QString();
 }
 
 bool configureUnifiedReview(ApplicationContext *context)
@@ -312,7 +324,10 @@ bool configureUnifiedReview(ApplicationContext *context)
     cloud.bindModel(QStringLiteral("subtitleAudioReview"), audio);
     cloud.bindModel(QStringLiteral("roughcutAudioReview"), audio);
     cloud.bindModel(QStringLiteral("subtitleWordMapping"), text);
-    return cloud.save() && context->credentials.save(QStringLiteral("SubCue/AIReview/qwen_omni"), QStringLiteral("legacy-ignored"));
+    if (!cloud.save()) return false;
+    const auto revision = context->cloudConfig->load().value(QStringLiteral("revision")).toInteger();
+    return context->cloudConfig->markModelVerified(audio, revision) && context->cloudConfig->markModelVerified(text, revision)
+        && context->credentials.save(QStringLiteral("SubCue/AIReview/qwen_omni"), QStringLiteral("legacy-ignored"));
 }
 
 } // namespace
@@ -344,7 +359,6 @@ private slots:
     void voiceEmotionBatchWhenRequested();
     void voiceQwenMissingEnvironmentPreservesEditing();
     void voiceFlashUsageAndUnknownResultsAreProtected();
-    void voiceFlashConnectionDoesNotSynthesizeOrRevealCredentials();
     void voiceLongNarrationStressWhenRequested();
     void voiceRealExternalEngineWhenRequested();
     void voiceDocumentSharesLifecycleAndPreservesEditsDuringSave();
@@ -360,6 +374,8 @@ private slots:
     void voiceNativeModelDiscoveryAndWorkspace();
     void voiceCapabilityDrivenReferenceAndLanguage();
     void voiceClearsUnsupportedParametersAndPreservesArrangement();
+    void quickVoiceDraftRestoresAndAppendsOnce();
+    void quickVoiceBatchMergesOnlyUnchangedResults();
     void voiceDocumentMockCandidatesProtectManualCropAndVersions();
     void voiceDocumentImportDestructionHasNoLateCallback();
     void voiceDocumentSubtitleSyncAndJsonProtectIndependentEdits();
@@ -1007,18 +1023,6 @@ void EditorIntegrationTests::voiceLongNarrationStressWhenRequested()
     report.insert(QStringLiteral("restoredAudioMatches"), true);
     QFile reportFile(reportPath); QVERIFY(reportFile.open(QIODevice::WriteOnly)); QVERIFY(reportFile.write(QJsonDocument(report).toJson()) > 0);
 }
-void EditorIntegrationTests::voiceFlashConnectionDoesNotSynthesizeOrRevealCredentials()
-{
-    QTemporaryDir directory; auto context = makeContext(directory); RecordingHttpClient http; context->aiHttp = &http;
-    AppController editor(context.get()); RoughCutController roughCut(context.get()); ProjectSession session(context.get(), &editor, &roughCut);
-    VoiceStudioController voice(context.get(), &session);
-    const auto reference = QStringLiteral("SubCue/VoiceStudio/ConnectionTest");
-    QVERIFY(!voice.saveFlashCredential(reference, QStringLiteral("private-test-key")));
-    QVERIFY(!context->credentials.exists(reference));
-    voice.testFlashConnection(QStringLiteral("test-space"), reference, QStringLiteral("private-test-key"));
-    QCOMPARE(http.sendCount, 0); QVERIFY(!voice.statusText().contains(QStringLiteral("private-test-key")));
-    QVERIFY(voice.statusText().contains(QStringLiteral("已停用")));
-}
 void EditorIntegrationTests::voiceFlashUsageAndUnknownResultsAreProtected()
 {
     QTemporaryDir directory; auto context = makeContext(directory); RecordingHttpClient http; context->aiHttp = &http;
@@ -1052,6 +1056,10 @@ void EditorIntegrationTests::voiceFlashUsageAndUnknownResultsAreProtected()
     QVERIFY(!first.value(QStringLiteral("input")).toObject().value(QStringLiteral("billing")).toObject().contains(QStringLiteral("estimatedYuan")));
     QCOMPARE(first.value(QStringLiteral("usage")).toObject().value(QStringLiteral("inputTokens")).toInteger(), 100);
     QCOMPARE(first.value(QStringLiteral("usage")).toObject().value(QStringLiteral("outputTokens")).toInteger(), 1000);
+    voice.prepareFlash(QStringLiteral("all"), 1.0);
+    QVERIFY(voice.flashPreview().isEmpty());
+    QVERIFY(voice.statusText().contains(QStringLiteral("尚未验证")));
+    QVERIFY(verifySynthesisFixture(context.get(), account));
     voice.prepareFlash(QStringLiteral("all"), 1.0); QTRY_VERIFY(!voice.busy()); QCOMPARE(voice.flashPreview().value(QStringLiteral("reused")).toInt(), 1); QCOMPARE(voice.flashPreview().value(QStringLiteral("rows")).toList().size(), 1);
     voice.confirmFlash(); QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 10000); QCOMPARE(http.sendCount, 2); QVERIFY(finished.last().first().toBool());
     QCOMPARE(http.requests.last().headers.front().value, QByteArrayLiteral("Bearer rotated-TTS-key"));
@@ -1061,11 +1069,16 @@ void EditorIntegrationTests::voiceFlashUsageAndUnknownResultsAreProtected()
     for (const auto &row : cloud.models()) if (row.toMap().value(QStringLiteral("accountId")).toString() == account) boundModel = row.toMap().value(QStringLiteral("id")).toString();
     QVERIFY(!boundModel.isEmpty()); cloud.editModel(boundModel, {{QStringLiteral("workspace"), QStringLiteral("other-space")}}); QVERIFY(cloud.save());
     voice.prepareFlash(QStringLiteral("all"), 1.0); QTRY_VERIFY(!voice.busy());
-    QVERIFY(voice.flashPreview().isEmpty()); QVERIFY(voice.statusText().contains(QStringLiteral("不匹配")));
+    QVERIFY(voice.flashPreview().isEmpty()); QVERIFY(voice.statusText().contains(QStringLiteral("尚未验证")));
     QCOMPARE(http.sendCount, 2); QCOMPARE(voice.snapshot(), protectedDocument);
     cloud.begin(); cloud.editModel(boundModel, {{QStringLiteral("workspace"), QStringLiteral("mock-space")}}); QVERIFY(cloud.save());
     voice.prepareFlash(QStringLiteral("all"), 1.0); QTRY_VERIFY(!voice.busy());
-    QVERIFY(!configureUnifiedSynthesis(context.get()).isEmpty()); voice.confirmFlash();
+    const auto secondAccount = configureUnifiedSynthesis(context.get());
+    QVERIFY(!secondAccount.isEmpty() && secondAccount != account);
+    const auto jobsBeforeSwitch = ProjectStore(path).jobs();
+    voice.confirmFlash();
+    QVERIFY(voice.statusText().contains(QStringLiteral("已变化")));
+    QCOMPARE(ProjectStore(path).jobs(), jobsBeforeSwitch);
     QVERIFY(voice.flashPreview().isEmpty()); QCOMPARE(http.sendCount, 2); QCOMPARE(voice.snapshot(), protectedDocument);
     cloud.begin(); cloud.bindModel(QStringLiteral("speechSynthesis"), boundModel); QVERIFY(cloud.save());
     voice.editSegment(voice.selectedId(), QStringLiteral("新的朗读文本。"), {}, false, {}); voice.prepareFlash(QStringLiteral("selected"), 1.0); QTRY_VERIFY(!voice.busy());
@@ -1323,12 +1336,25 @@ void EditorIntegrationTests::voiceFlashDownloadedWavCompletesProject()
     voice.previewText(QStringLiteral("你好，这是 SubCue 云端配音测试。")); voice.applyPreview();
     QSignalSpy saved(&session, &ProjectSession::saved); QVERIFY(session.saveProject(QUrl::fromLocalFile(path))); QTRY_COMPARE(saved.count(), 1);
     const auto account = configureUnifiedSynthesis(context.get()); QVERIFY(!account.isEmpty());
-    const auto version = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    QVERIFY(ProjectStore(path).importVoiceVersion(QUuid::createUuid().toString(QUuid::WithoutBraces), version, {}, {}, {
-        {QStringLiteral("provider"), QStringLiteral("qwen-cloud")}, {QStringLiteral("model"), QStringLiteral("qwen-audio-3.1-tts-flash")},
+    const auto voiceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto legacyVersion = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QJsonObject binding{{QStringLiteral("provider"), QStringLiteral("qwen-cloud")}, {QStringLiteral("model"), QStringLiteral("qwen-audio-3.1-tts-flash")},
         {QStringLiteral("region"), QStringLiteral("beijing")}, {QStringLiteral("businessSpace"), QStringLiteral("mock-space")},
-        {QStringLiteral("cloudAccountId"), account}, {QStringLiteral("providerVoiceId"), QStringLiteral("offline-test-voice")}}));
-    voice.bindVoiceVersion(version, QStringLiteral("unbound")); QTRY_VERIFY(!voice.busy());
+        {QStringLiteral("providerVoiceId"), QStringLiteral("offline-test-voice")}};
+    binding.insert(QStringLiteral("credentialReference"), QStringLiteral("SubCue/VoiceStudio/test-old-reference"));
+    QVERIFY(ProjectStore(path).importVoiceVersion(voiceId, legacyVersion, {}, {}, binding));
+    voice.bindVoiceVersion(legacyVersion, QStringLiteral("selected")); QTRY_VERIFY(!voice.busy());
+    voice.prepareFlash(QStringLiteral("all"), 0.10); QTRY_VERIFY(!voice.busy());
+    QVERIFY(voice.flashPreview().isEmpty());
+    QVERIFY(voice.statusText().contains(QStringLiteral("明确关联当前云账号")));
+    QCOMPARE(http.sendCount, 0);
+    QVERIFY(ProjectStore(path).jobs().isEmpty());
+
+    const auto version = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    binding.remove(QStringLiteral("credentialReference"));
+    binding.insert(QStringLiteral("cloudAccountId"), account);
+    QVERIFY(ProjectStore(path).importVoiceVersion(voiceId, version, {}, {}, binding));
+    voice.bindVoiceVersion(version, QStringLiteral("selected")); QTRY_VERIFY(!voice.busy());
     voice.prepareFlash(QStringLiteral("all"), 0.10); QTRY_VERIFY(!voice.busy()); QVERIFY(!voice.flashPreview().contains(QStringLiteral("estimatedYuan")));
     QSignalSpy finished(&tasks, &TtsTaskController::finished); voice.confirmFlash(); QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
     QVERIFY2(finished.first().first().toBool(), qPrintable(finished.first().last().toString())); QCOMPARE(http.sendCount, 1);
@@ -1751,6 +1777,149 @@ void EditorIntegrationTests::voiceDocumentSharesLifecycleAndPreservesEditsDuring
     QSignalSpy opened(&session, &ProjectSession::opened); QVERIFY(session.openProject(QUrl::fromLocalFile(path))); QTRY_COMPARE(opened.count(), 1);
     QVERIFY2(opened.last().first().toBool(), qPrintable(session.statusText())); QCOMPARE(voice.rowCount(), 3); QCOMPARE(voice.selected().value(QStringLiteral("text")).toString(), QStringLiteral("保存期间的新正文"));
 }
+void EditorIntegrationTests::quickVoiceBatchMergesOnlyUnchangedResults()
+{
+    const auto python = QStringLiteral("E:/AIModels/TTS/.venv/Scripts/python.exe");
+    if (!QFileInfo::exists(python)) QSKIP("需要独立测试解释器");
+    QTemporaryDir directory; auto context = makeContext(directory);
+    ProjectSession draft(context.get(), nullptr, nullptr);
+    VoiceStudioController quick(context.get(), &draft);
+    TtsTaskController tasks(context.get(), &draft);
+    quick.setTasks(&tasks); quick.setAutoAdopt(true);
+    QVERIFY(draft.openVoiceDraft());
+    quick.setDraftText(QStringLiteral("第一句。第二句。第三句。"));
+    QCOMPARE(quick.rowCount(), 3);
+
+    const auto provider = LocalTtsProvider(LocalTtsProvider::Kind::Mock, python, sourcePath(QStringLiteral("tools/tts_python_worker.py")));
+    const auto capabilities = provider.capabilities();
+    auto ready = quick.snapshot();
+    auto items = ready.value(QStringLiteral("segments")).toArray();
+    const auto voiceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    for (int index = 0; index < items.size(); ++index) {
+        auto item = items[index].toObject();
+        item.insert(QStringLiteral("voiceVersionId"), voiceId);
+        item.insert(QStringLiteral("provider"), capabilities.provider);
+        item.insert(QStringLiteral("model"), capabilities.model);
+        item.insert(QStringLiteral("modelVersion"), QStringLiteral("1"));
+        items[index] = item;
+    }
+    ready.insert(QStringLiteral("segments"), items);
+    quick.reset(ready);
+    const auto takeAt = [&quick](int row) {
+        return quick.snapshot().value(QStringLiteral("segments")).toArray()[row].toObject().value(QStringLiteral("selectedTake")).toObject();
+    };
+    const auto jobAt = [&](int row) {
+        const auto document = quick.snapshot();
+        const auto item = document.value(QStringLiteral("segments")).toArray()[row].toObject();
+        TtsJob job;
+        job.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        job.input.projectId = draft.projectId(); job.input.projectGeneration = draft.generation();
+        job.input.segmentId = item.value(QStringLiteral("id")).toString();
+        job.input.inputVersion = item.value(QStringLiteral("inputVersion")).toString().toLongLong();
+        job.input.voiceVersionId = voiceId;
+        job.input.spokenText = VoiceDocument::spokenText(document, item);
+        job.input.effectiveParameters = VoiceDocument::effectiveParameters(item);
+        job.input.language = item.value(QStringLiteral("language")).toString();
+        job.input.provider = capabilities.provider; job.input.model = capabilities.model; job.input.modelVersion = QStringLiteral("1");
+        return job;
+    };
+    QSignalSpy finished(&tasks, &TtsTaskController::finished);
+    QVERIFY(tasks.start(provider, {jobAt(0), jobAt(1), jobAt(2)}));
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY2(finished.last().first().toBool(), qPrintable(finished.last().last().toString()));
+    const auto oldFirst = takeAt(0), oldSecond = takeAt(1), oldThird = takeAt(2);
+    QVERIFY(!oldFirst.isEmpty() && !oldSecond.isEmpty() && !oldThird.isEmpty());
+    quick.undo();
+    QVERIFY(takeAt(0).isEmpty() && takeAt(1).isEmpty() && takeAt(2).isEmpty());
+    quick.redo();
+    QCOMPARE(takeAt(0), oldFirst); QCOMPARE(takeAt(1), oldSecond); QCOMPARE(takeAt(2), oldThird);
+
+    quick.select(quick.segmentIdAt(1));
+    quick.setArrangement(1.0, 200, QStringLiteral("20"), oldSecond.value(QStringLiteral("sampleCount")).toString());
+    const auto cropped = takeAt(1);
+    QVERIFY(cropped.value(QStringLiteral("manualCrop")).toBool());
+    quick.setDraftText(QStringLiteral("第一句已改。第二句已改。第三句已改。"));
+    auto silent = jobAt(0); silent.simulation = QStringLiteral("silence");
+    QVERIFY(tasks.start(provider, {silent, jobAt(1)}));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(!finished.last().first().toBool());
+    QCOMPARE(takeAt(0), oldFirst); QCOMPARE(takeAt(1), cropped);
+
+    auto delayed = jobAt(0); delayed.simulation = QStringLiteral("delay");
+    QVERIFY(tasks.start(provider, {delayed}));
+    tasks.cancel();
+    QTRY_COMPARE(finished.count(), 3);
+    QCOMPARE(takeAt(0), oldFirst);
+
+    quick.setDraftText(QStringLiteral("第一句继续。第二句继续。第三句继续。"));
+    QVERIFY(tasks.start(provider, {jobAt(0), jobAt(1), jobAt(2)}));
+    quick.setDraftText(QStringLiteral("第一句继续。第二句继续。第三句在派发后再改。"));
+    QTRY_COMPARE(finished.count(), 4);
+    QVERIFY2(finished.last().first().toBool(), qPrintable(finished.last().last().toString()));
+    QVERIFY(!takeAt(0).isEmpty() && takeAt(0) != oldFirst);
+    QCOMPARE(takeAt(1), cropped);
+    QCOMPARE(takeAt(2), oldThird);
+    QCOMPARE(quick.snapshot().value(QStringLiteral("segments")).toArray()[1].toObject().value(QStringLiteral("pauseMs")).toInt(), 200);
+    QVERIFY(quick.draftText().contains(QStringLiteral("派发后再改")));
+    quick.undo();
+    QCOMPARE(takeAt(0), oldFirst);
+    QVERIFY(quick.draftText().contains(QStringLiteral("派发后再改")));
+}
+
+void EditorIntegrationTests::quickVoiceDraftRestoresAndAppendsOnce()
+{
+    QTemporaryDir directory;
+    auto context = makeContext(directory);
+    {
+        ProjectSession draft(context.get(), nullptr, nullptr);
+        VoiceStudioController quick(context.get(), &draft);
+        quick.setAutoAdopt(true);
+        QVERIFY(draft.openVoiceDraft());
+        quick.setDraftText(QStringLiteral("第一句。第二句。第三句。"));
+        QCOMPARE(quick.rowCount(), 3);
+        draft.shutdown(true);
+    }
+    ProjectSession draft(context.get(), nullptr, nullptr);
+    VoiceStudioController quick(context.get(), &draft);
+    quick.setAutoAdopt(true);
+    QVERIFY(draft.openVoiceDraft());
+    QCOMPARE(quick.draftText(), QStringLiteral("第一句。第二句。第三句。"));
+    const auto account = configureUnifiedSynthesis(context.get());
+    QVERIFY(!account.isEmpty());
+    QString cloudModel;
+    for (const auto &row : context->cloudConfig->load().value(QStringLiteral("models")).toArray()) {
+        const auto model = row.toObject();
+        if (model.value(QStringLiteral("accountId")).toString() == account)
+            cloudModel = model.value(QStringLiteral("id")).toString();
+    }
+    QVERIFY(quick.chooseLocalEngine(QStringLiteral("gpt")));
+    QVERIFY(quick.setDefaultSpeed(QStringLiteral("gpt"), 0.85));
+    QVERIFY(quick.chooseCloudModel(cloudModel));
+    QVERIFY(quick.setDefaultSpeed(QStringLiteral("cloud"), 1.25));
+    QVERIFY(quick.chooseLocalEngine(QStringLiteral("gpt")));
+    QCOMPARE(quick.defaultSpeed(QStringLiteral("gpt")), 0.85);
+    QCOMPARE(quick.defaultSpeed(QStringLiteral("cloud")), 1.25);
+    QCOMPARE(quick.draftText(), QStringLiteral("第一句。第二句。第三句。"));
+    AppController editor(context.get());
+    RoughCutController roughCut(context.get());
+    ProjectSession project(context.get(), &editor, &roughCut);
+    VoiceStudioController voice(context.get(), &project);
+    project.newProject();
+    voice.previewText(QStringLiteral("原文稿。"));
+    voice.applyPreview();
+    QSignalSpy appended(&voice, &VoiceStudioController::quickDraftAppended);
+    voice.appendQuickDraft(&quick);
+    QTRY_COMPARE(appended.count(), 1);
+    QCOMPARE(voice.rowCount(), 4);
+    QCOMPARE(voice.selected().value(QStringLiteral("text")).toString(), QStringLiteral("第一句。"));
+    voice.appendQuickDraft(&quick);
+    QTRY_VERIFY(!voice.modifying());
+    QCOMPARE(voice.rowCount(), 4);
+    voice.undo();
+    QCOMPARE(voice.rowCount(), 1);
+    draft.shutdown(true);
+}
+
 void EditorIntegrationTests::voiceDocumentMockCandidatesProtectManualCropAndVersions()
 {
     const auto python = QStringLiteral("E:/AIModels/TTS/.venv/Scripts/python.exe"); if (!QFileInfo::exists(python)) QSKIP("独立测试 Python 不可用");
@@ -2074,6 +2243,7 @@ void EditorIntegrationTests::voiceCloudDeletionConsentPersistenceAndCancellation
     voices.previewCloudDeletion(id);
     CloudSettingsController cloud(context.get()); cloud.begin(); QVERIFY(cloud.stageKey(account, QStringLiteral("rotated-delete-key"))); QVERIFY(cloud.save());
     voices.confirmCloudDeletion(id, true); QCOMPARE(http.sendCount, 2); QVERIFY(voices.cloudClone().isEmpty());
+    QVERIFY(verifySynthesisFixture(context.get(), account));
     http.sendCount = 0; http.requests.clear(); http.blockUntilCancel = true; http.blockAction = QStringLiteral("query_voice");
     voices.previewCloudDeletion(id); voices.confirmCloudDeletion(id, true); QTRY_VERIFY(http.inFlight.load()); voices.cancelAndWait(); QCoreApplication::processEvents();
     voices.reloadCloudClone(); QCOMPARE(http.sendCount, 1); QCOMPARE(voices.cloudClone().value(QStringLiteral("state")).toString(), QStringLiteral("delete_blocked"));
@@ -2665,9 +2835,12 @@ void EditorIntegrationTests::sharedLegacyLifecycle()
     QTRY_COMPARE(opened.count(), 2);
     QVERIFY(opened.last().first().toBool());
     const QString converted = directory.filePath(QStringLiteral("converted.subcue-project"));
-    QVERIFY(session.convertProject(copy, module, QUrl::fromLocalFile(converted)));
-    QTRY_COMPARE(opened.count(), 3);
-    QVERIFY2(opened.last().first().toBool(), qPrintable(session.statusText()));
+    editor.setScriptText(QStringLiteral("字幕区当前文稿"));
+    roughCut.setScriptText(QStringLiteral("粗剪区当前文稿"));
+    QVERIFY(session.needsUnifiedSave());
+    QVERIFY(session.saveProject(QUrl::fromLocalFile(converted)));
+    QTRY_COMPARE(saved.count(), 5);
+    QVERIFY2(saved.last().first().toBool(), qPrintable(session.statusText()));
     QVERIFY(session.unified());
     QVERIFY(session.projectId() != identity);
     QCOMPARE(RoughCutProjectSerializer::mediaSha256(copy), externalHash);
@@ -2676,6 +2849,11 @@ void EditorIntegrationTests::sharedLegacyLifecycle()
     const auto metadata = subtitle ? std::get<Project>(*result).metadata : std::get<RoughCutProject>(*result).state;
     QCOMPARE(metadata.value(QStringLiteral("unknown")).toString(), QStringLiteral("保留"));
     QVERIFY(metadata.value(QStringLiteral("external")).toBool());
+    const ProjectStorageAdapter unified(converted, ProjectStorageAdapter::Format::UnifiedSqlite);
+    QCOMPARE(std::get<Project>(*unified.loadModule(QStringLiteral("subtitle"))).state.value(QStringLiteral("scriptText")).toString(),
+        QStringLiteral("字幕区当前文稿"));
+    QCOMPARE(std::get<RoughCutProject>(*unified.loadModule(QStringLiteral("roughcut"))).scriptText,
+        QStringLiteral("粗剪区当前文稿"));
 }
 
 void EditorIntegrationTests::qmlSharedProjectWindow()
@@ -2748,6 +2926,9 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
     QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join(u'\n')));
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     QVERIFY(window);
+    QTRY_VERIFY(window->findChild<QObject *>(QStringLiteral("subtitleWorkspace")));
+    QVERIFY(!window->findChild<QObject *>(QStringLiteral("roughCutWorkspace")));
+    QVERIFY(!window->findChild<QObject *>(QStringLiteral("voiceWorkspace")));
     // 固定主屏，避免高 DPI 回归的鼠标坐标落到另一屏或屏幕外。
     window->setScreen(QGuiApplication::primaryScreen());
     window->setPosition(QGuiApplication::primaryScreen()->availableGeometry().topLeft() + QPoint(24, 24));
@@ -2798,6 +2979,14 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
     QTest::qWait(150);
     QVERIFY(window->grabWindow().save(sourcePath(QStringLiteral(".test_tmp/tts-record-dialog.png"))));
     QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+    QVERIFY(router.switchTo(QStringLiteral("voice")));
+    QTRY_VERIFY(window->findChild<QObject *>(QStringLiteral("voiceLibraryDialog")));
+    QVERIFY(!voiceDocument.modified());
+    QVariant sameWorkspace;
+    QVERIFY(QMetaObject::invokeMethod(window, "switchWorkspace", Q_RETURN_ARG(QVariant, sameWorkspace),
+        Q_ARG(QVariant, QStringLiteral("voice"))));
+    QVERIFY(sameWorkspace.toBool());
+    QVERIFY(!voiceDocument.modified());
     auto *voiceDialog = window->findChild<QObject *>(QStringLiteral("voiceLibraryDialog"));
     QVERIFY(voiceDialog); QVERIFY(QMetaObject::invokeMethod(voiceDialog, "open"));
     QTRY_VERIFY(!voices.busy());
@@ -2961,13 +3150,17 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
         return nullptr;
     };
     auto *transcript = creationItem(creationContent, QStringLiteral("voiceReferenceTranscript")); QTRY_VERIFY(transcript);
+    transcript->forceActiveFocus();
     transcript->setProperty("text", QStringLiteral("QML 已核对参考原话"));
-    auto *updateTranscript = creationItem(creationContent, QStringLiteral("updateVoiceTranscript")); QVERIFY(updateTranscript);
-    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, updateTranscript->mapToScene(updateTranscript->boundingRect().center()).toPoint());
+    creationContent->forceActiveFocus();
+    QVERIFY(!creation.canAudition());
+    auto *confirmReference = creationItem(creationContent, QStringLiteral("confirmVoiceReference"));
+    QTRY_VERIFY(confirmReference && confirmReference->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(confirmReference, "clicked"));
     QTRY_VERIFY(creation.canAudition());
     auto *generateAudition = creationItem(creationContent, QStringLiteral("generateVoiceAudition")); QVERIFY(generateAudition);
     QVERIFY(QMetaObject::invokeMethod(generateAudition, "clicked"));
-    QTRY_VERIFY(creation.statusIsWarning()); QVERIFY(creation.statusText().contains(QStringLiteral("Qwen")));
+    QTRY_VERIFY(creation.statusIsWarning()); QVERIFY(creation.statusText().contains(QStringLiteral("Python")));
     auto *creationName = creationItem(creationContent, QStringLiteral("voicePackageName")); QVERIFY(creationName);
     creationName->setProperty("text", QStringLiteral("QML 声音包"));
     auto *creationScroll = creationItem(creationContent, QStringLiteral("creationSettingsScroll")); QVERIFY(creationScroll);
@@ -3001,9 +3194,9 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
     QTest::qWait(100);
     QVERIFY(window->grabWindow().save(sourcePath(QStringLiteral(".test_tmp/shared-project-workspace.png"))));
     window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
+    QVERIFY(router.switchTo(QStringLiteral("subtitle")));
     QTest::keyClick(window, Qt::Key_3, Qt::ControlModifier);
     QTRY_COMPARE(router.workspace(), QStringLiteral("voice"));
-    voiceWorkspaceForCreation->setProperty("studioMode", QStringLiteral("project"));
     voiceDocument.previewText(QStringLiteral("今天是2026-10-13，温度20℃。\n记录长文旁白。")); voiceDocument.applyPreview();
     auto *voiceWorkspace = window->findChild<QObject *>(QStringLiteral("voiceWorkspace"));
     auto *bodyField = window->findChild<QObject *>(QStringLiteral("voiceBodyEditor"));
@@ -3079,7 +3272,7 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
         qInfo() << "native_cursor" << QCursor::pos() << "expected" << waveform->mapToGlobal(QPointF(waveform->width() * 0.8, waveform->height() / 2)) << "dpr" << window->devicePixelRatio();
     }
     QTest::mouseRelease(window, Qt::LeftButton, Qt::ShiftModifier, waveform->mapToScene(QPointF(waveform->width() * 0.8, waveform->height() / 2)).toPoint());
-    QTRY_VERIFY(voiceDocument.selected().value(QStringLiteral("selectedTake")).toMap().value(QStringLiteral("manualCrop")).toBool()); QVERIFY(voiceAudio.rows().isEmpty()); QCOMPARE(voiceAudio.waveformBytes(), qint64(0));
+    QTRY_VERIFY(voiceDocument.selected().value(QStringLiteral("selectedTake")).toMap().value(QStringLiteral("manualCrop")).toBool()); QVERIFY(voiceAudio.rows().isEmpty()); QTRY_VERIFY(voiceAudio.waveformBytes() > 0);
     QTest::qWait(100); QVERIFY(window->grabWindow().save(sourcePath(QStringLiteral(".test_tmp/voice-workspace.png"))));
     window->setMinimumSize(QSize{860, 400});
     for (const QSize size : {QSize{900, 440}, QSize{911, 512}, QSize{960, 540}, QSize{1092, 614}, QSize{1100, 700}, QSize{1280, 720}, QSize{1366, 768}, QSize{1440, 900}, QSize{1920, 1080}}) {
@@ -3175,7 +3368,8 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
     voiceDocument.undo(); QCOMPARE(voiceDocument.selected().value(QStringLiteral("parameters")).toMap().value(QStringLiteral("speedFactor")).toDouble(), 0.85); voiceDocument.redo();
     gptSpeed->setProperty("text", QStringLiteral("1")); voiceWorkspace->setProperty("draftDirty", true); voiceWorkspace->setProperty("gptParametersDirty", true);
     QVERIFY(QMetaObject::invokeMethod(voiceWorkspace, "commitPending", Q_RETURN_ARG(QVariant, committedDraft))); QVERIFY(committedDraft.toBool());
-    QVERIFY(!voiceDocument.selected().value(QStringLiteral("parameters")).toMap().contains(QStringLiteral("speedFactor"))); voiceDocument.undo();
+    QCOMPARE(voiceDocument.selected().value(QStringLiteral("parameters")).toMap().value(QStringLiteral("speedFactor")).toDouble(), 1.0);
+    voiceDocument.undo();
     QTest::qWait(50); QVERIFY(window->grabWindow().save(sourcePath(QStringLiteral(".test_tmp/voice-cloud-speed.png"))));
     engineSelector->setProperty("currentIndex", 3); QTest::qWait(50);
     seedInput->setProperty("text", QStringLiteral("2147483647")); voiceWorkspace->setProperty("draftDirty", true);
@@ -3244,14 +3438,16 @@ void EditorIntegrationTests::qmlSharedProjectWindow()
     QVERIFY(window->isVisible()); QVERIFY(!window->property("allowClose").toBool());
     QVERIFY(!window->close());
     // 点击真正的标准按钮，覆盖 discarded 信号发出后 Qt 才关闭旧弹窗的顺序。
-    for (const auto &workspace : {QStringLiteral("subtitle"), QStringLiteral("roughcut"), QStringLiteral("voice")}) {
-        QTRY_COMPARE(unsaved->property("workspace").toString(), workspace);
-        QTRY_VERIFY(unsaved->property("visible").toBool());
-        auto standardButton = engine.newQObject(unsaved).property(QStringLiteral("standardButton"));
-        auto *discard = qobject_cast<QQuickItem *>(standardButton.call({QJSValue(theme->property("discardButton").toInt())}).toQObject());
-        QVERIFY(discard); QTRY_VERIFY(discard->isVisible());
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, discard->mapToScene(discard->boundingRect().center()).toPoint());
-    }
+    QTRY_VERIFY(unsaved->property("visible").toBool());
+    const auto dirtyNames = unsaved->property("dirtyNames").toString();
+    QVERIFY(dirtyNames.contains(QStringLiteral("字幕编辑")));
+    QVERIFY(dirtyNames.contains(QStringLiteral("自动粗剪")));
+    QVERIFY(dirtyNames.contains(QStringLiteral("AI 配音")));
+    auto standardButton = engine.newQObject(unsaved).property(QStringLiteral("standardButton"));
+    auto *discard = qobject_cast<QQuickItem *>(standardButton.call({QJSValue(theme->property("discardButton").toInt())}).toQObject());
+    QVERIFY(discard);
+    QTRY_VERIFY(discard->isVisible());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, discard->mapToScene(discard->boundingRect().center()).toPoint());
     QTRY_VERIFY(!window->isVisible());
     QVERIFY(window->property("allowClose").toBool());
     QVERIFY(session.recoverableProjects().isEmpty());
@@ -3416,6 +3612,7 @@ void EditorIntegrationTests::voiceCloudDiscoveryScopesAndCancellation()
     const auto previewFile = audition.first().first().toString(); QVERIFY(QFileInfo::exists(previewFile)); voices.previewCloudVoice(QStringLiteral("owned-OK")); QCOMPARE(audition.count(), 2); QCOMPARE(http.sendCount, 6);
     CloudSettingsController cloud(context.get()); cloud.begin(); QVERIFY(cloud.stageKey(account, QStringLiteral("rotated-catalog-key"))); QVERIFY(cloud.save());
     voices.useDiscoveredVoice(QStringLiteral("owned-OK")); QCOMPARE(selected.count(), 1); QVERIFY(voices.statusText().contains(QStringLiteral("刷新")));
+    QVERIFY(verifySynthesisFixture(context.get(), account));
     http.blockUntilCancel = true; voices.discoverVoices(); QTRY_VERIFY(http.inFlight.load()); voices.cancelAndWait(); QVERIFY(!http.inFlight.load()); QVERIFY(!voices.busy()); QVERIFY(!QFileInfo::exists(previewFile));
     QCoreApplication::processEvents(); QCOMPARE(selected.count(), 1);
     http.blockUntilCancel = false; http.responses.append(HttpResponse{403, {}, {}}); voices.discoverVoices(); QTRY_VERIFY(!voices.busy()); QCOMPARE(voices.voiceCatalog().value(QStringLiteral("state")).toString(), QStringLiteral("unauthorized"));
@@ -3431,6 +3628,7 @@ void EditorIntegrationTests::voiceNativeModelDiscoveryAndWorkspace()
     cloud.discoverModels(account); QTRY_VERIFY(!cloud.busy()); QCOMPARE(http.sendCount, 1); QCOMPARE(http.requests.first().method, QByteArrayLiteral("GET"));
     QCOMPARE(http.requests.first().url.host(), QStringLiteral("account-workspace.cn-beijing.maas.aliyuncs.com")); QCOMPARE(http.requests.first().url.path(), QStringLiteral("/api/v1/models")); QCOMPARE(cloud.discovered().size(), 1);
     const auto model = cloud.addModel(account, cloud.discovered().first().toMap().value(QStringLiteral("id")).toString(), QStringLiteral("qwen-tts")); cloud.bindModel(QStringLiteral("speechSynthesis"), model); QVERIFY(cloud.save());
+    QVERIFY(context->cloudConfig->markModelVerified(model, context->cloudConfig->load().value(QStringLiteral("revision")).toInteger()));
     QString key, error; const auto synthesis = context->cloudConfig->resolveSynthesis(&key, &error); QVERIFY2(!synthesis.isEmpty(), qPrintable(error)); QCOMPARE(synthesis.value(QStringLiteral("businessSpace")).toString(), QStringLiteral("account-workspace"));
 }
 void EditorIntegrationTests::voiceEditorCapabilitiesAndBuiltinCatalog()
@@ -3918,14 +4116,6 @@ std::unique_ptr<ApplicationContext> EditorIntegrationTests::makeContext(const QT
 
 void EditorIntegrationTests::qmlShortcutsMatchFeatureMatrix()
 {
-    QFile cppFile(sourcePath(QStringLiteral("src/app/qml/Main.qml")));
-    QVERIFY(cppFile.open(QIODevice::ReadOnly | QIODevice::Text));
-    const QString cppSource = QString::fromUtf8(cppFile.readAll());
-    const QSet<QString> cpp = shortcutTokens(cppSource);
-    QCOMPARE(cpp, frozenEditorShortcuts());
-    QVERIFY(cppSource.contains(QStringLiteral("createNextScriptCue")));
-    QVERIFY(cppSource.contains(QStringLiteral("exportSubtitles")));
-
     QFile workspaceFile(sourcePath(QStringLiteral("src/app/qml/SubtitleWorkspace.qml")));
     QVERIFY(workspaceFile.open(QIODevice::ReadOnly | QIODevice::Text));
     auto editingKeys = frozenEditorShortcuts();
@@ -3934,7 +4124,10 @@ void EditorIntegrationTests::qmlShortcutsMatchFeatureMatrix()
     editingKeys.insert(QStringLiteral("Shift+Tab"));
     editingKeys.insert(QStringLiteral("Ctrl+S"));
     editingKeys.insert(QStringLiteral("Ctrl+Shift+Z"));
-    QCOMPARE(shortcutTokens(QString::fromUtf8(workspaceFile.readAll())), editingKeys);
+    const auto workspace = QString::fromUtf8(workspaceFile.readAll());
+    QCOMPARE(shortcutTokens(workspace), editingKeys);
+    QVERIFY(workspace.contains(QStringLiteral("createNextScriptCue")));
+    QVERIFY(workspace.contains(QStringLiteral("exportSubtitles")));
 }
 
 void EditorIntegrationTests::roughReviewNavigationPreservesFilters()
@@ -4097,6 +4290,8 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
 
     auto context = makeContext(dir);
     AppController controller(context.get());
+    RoughCutController roughCut(context.get());
+    WorkspaceRouter router(&controller, &roughCut);
     QStringList warnings;
     QQmlApplicationEngine engine;
     engine.addImportPath(dir.path());
@@ -4107,10 +4302,12 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     theme->setParent(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("nativeTheme"), theme);
     engine.rootContext()->setContextProperty(QStringLiteral("editor"), &controller);
+    engine.rootContext()->setContextProperty(QStringLiteral("roughCut"), &roughCut);
+    engine.rootContext()->setContextProperty(QStringLiteral("appRouter"), &router);
     QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](const QList<QQmlError> &errors) {
         for (const QQmlError &error : errors) warnings.append(error.toString());
     });
-    engine.load(QUrl::fromLocalFile(QDir(modulePath).filePath(QStringLiteral("Main.qml"))));
+    engine.load(QUrl::fromLocalFile(QDir(modulePath).filePath(QStringLiteral("AppRouter.qml"))));
     QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     QVERIFY(window);
@@ -4118,7 +4315,7 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     QTest::qWait(200);
     QElapsedTimer settingsTimer;
     settingsTimer.start();
-    QVERIFY(QMetaObject::invokeMethod(window, "openSettings"));
+    QVERIFY(QMetaObject::invokeMethod(window, "openSettings", Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, QVariant())));
     qInfo() << "settings_open_ms=" << settingsTimer.elapsed();
     QVERIFY(settingsTimer.elapsed() < 200);
     auto *settingsWindow = window->findChild<QQuickWindow *>(QStringLiteral("settingsWindow"));
@@ -4223,7 +4420,7 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     QVERIFY(QMetaObject::invokeMethod(unsavedSettings, "reject")); QVERIFY(settingsWindow->isVisible());
     QVERIFY(QMetaObject::invokeMethod(settingsWindow, "requestClose"));
     QVERIFY(QMetaObject::invokeMethod(unsavedSettings, "discarded")); QTRY_VERIFY(!settingsWindow->isVisible());
-    QVERIFY(QMetaObject::invokeMethod(window, "openSettings"));
+    QVERIFY(QMetaObject::invokeMethod(window, "openSettings", Q_ARG(QVariant, QVariant()), Q_ARG(QVariant, QVariant())));
     QTRY_COMPARE(settingsLoader->property("status").toInt(), 1);
     settingsContent = settingsLoader->property("item").value<QObject *>(); QVERIFY(settingsContent);
     QTRY_VERIFY(!settingsContent->property("dirty").toBool());
@@ -4252,7 +4449,7 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     QVERIFY(QFile::copy(mediaPath(QStringLiteral("cfr_av.mp4")), videoPath));
     QVERIFY(dialog->setProperty("selectedFile", QUrl::fromLocalFile(videoPath)));
     QVERIFY(QMetaObject::invokeMethod(dialog, "accepted"));
-    QVERIFY2(controller.hasVideo(), qPrintable(controller.statusText()));
+    QTRY_VERIFY2(controller.hasVideo(), qPrintable(controller.statusText()));
     QTRY_VERIFY_WITH_TIMEOUT(preview->hasFrame(), 4'000);
     QCOMPARE(controller.projectFiles().size(), 1);
     QCOMPARE(timeline->durationUs(), controller.durationUs());
@@ -4313,7 +4510,7 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     QDropEvent drop(dropPosition, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &drop);
     QVERIFY(drop.isAccepted());
-    QCOMPARE(controller.projectFiles().size(), 2);
+    QTRY_COMPARE(controller.projectFiles().size(), 2);
     QVERIFY(!controller.hasVideo());
     QTest::qWait(100);
     QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, list->mapToScene(QPointF(40, 20)).toPoint());
@@ -4391,7 +4588,7 @@ void EditorIntegrationTests::qmlImportDropAndLayout()
     QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier,
         timeline->mapToScene(QPointF(450 * timeline->pixelsPerMs(), 48)).toPoint());
     QCOMPARE(editRequest.count(), 1);
-    auto *cuePopup = window->findChild<QObject *>(QStringLiteral("cueEditorPopup"));
+    auto *cuePopup = window->findChild<QObject *>(QStringLiteral("cueEditDialog"));
     QVERIFY(cuePopup);
     QTRY_VERIFY(cuePopup->property("opened").toBool());
     QTest::keyClick(window, Qt::Key_Escape);
@@ -4614,6 +4811,11 @@ void EditorIntegrationTests::pipelineAlignsWithInjectedAsrOnWorkerThread()
     controller.locateCueAt(controller.document()->subtitles().first().id, 100);
     QVERIFY(controller.document()->subtitles().first().isTimed());
     controller.undo();
+    QVERIFY(!controller.document()->subtitles().first().isTimed());
+    controller.undo();
+    QVERIFY(controller.document()->subtitles().first().isTimed());
+    QVERIFY(controller.canExport());
+    controller.redo();
     QVERIFY(!controller.document()->subtitles().first().isTimed());
 }
 
@@ -4981,7 +5183,7 @@ void EditorIntegrationTests::qmlUnifiedAiSettingsAndWorkspaceScreenshots()
     editor.fitTimeline(timeline->width());
     QTest::qWait(80);
     QCOMPARE(editor.overlappingCueCount(), 2);
-    QCOMPARE(timeline->visibleCueCount(), 2);
+    QTRY_COMPARE_WITH_TIMEOUT(timeline->visibleCueCount(), 2, 2000);
     QSignalSpy dragging(timeline, &TimelineSceneItem::cueDragStarted);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
         timeline->mapToScene(QPointF(timeline->width() * 0.2, 48)).toPoint());
@@ -5588,7 +5790,7 @@ void EditorIntegrationTests::voiceClearsUnsupportedParametersAndPreservesArrange
     items[0] = item; document.insert(QStringLiteral("segments"), items); QVERIFY(VoiceDocument::validate(document));
     for (const auto &engine : {QStringLiteral("qwen"), QStringLiteral("index"), QStringLiteral("gpt"), QStringLiteral("cloud"), QStringLiteral("mock")}) {
         voice.reset(document);
-        QCOMPARE(voice.generationReadiness(engine, {}, {}).value(QStringLiteral("action")).toString(), QStringLiteral("parameters"));
+        QVERIFY(voice.generationReadiness(engine, {}, {}).value(QStringLiteral("action")).toString() != QStringLiteral("parameters"));
         voice.clearUnsupportedParameters(engine);
         const auto changed = voice.snapshot().value(QStringLiteral("segments")).toArray(); const auto current = changed.first().toObject();
         const auto parameters = current.value(QStringLiteral("parameters")).toObject();
@@ -5599,7 +5801,9 @@ void EditorIntegrationTests::voiceClearsUnsupportedParametersAndPreservesArrange
         QCOMPARE(parameters.contains(QStringLiteral("emotionStrength")), engine == QStringLiteral("index"));
         QCOMPARE(current.value(QStringLiteral("selectedTake")), item.value(QStringLiteral("selectedTake")));
         QCOMPARE(current.value(QStringLiteral("gain")), item.value(QStringLiteral("gain"))); QCOMPARE(current.value(QStringLiteral("pauseMs")), item.value(QStringLiteral("pauseMs")));
-        QCOMPARE(current.value(QStringLiteral("inputVersion")).toString(), QStringLiteral("1")); QCOMPARE(changed.last(), items.last());
+        const bool inputChanged = VoiceDocument::inputKey(document, item) != VoiceDocument::inputKey(document, current);
+        QCOMPARE(current.value(QStringLiteral("inputVersion")).toString(), inputChanged ? QStringLiteral("1") : QStringLiteral("0"));
+        QCOMPARE(changed.last(), items.last());
         QVERIFY(voice.generationReadiness(engine, {}, {}).value(QStringLiteral("action")).toString() != QStringLiteral("parameters"));
         const auto cleared = voice.snapshot(); voice.undo(); QCOMPARE(voice.snapshot(), document); voice.redo(); QCOMPARE(voice.snapshot(), cleared);
     }

@@ -67,6 +67,8 @@ public:
     [[nodiscard]] bool backup(const QString &destination, QString *error = nullptr,
         BackupMode mode = BackupMode::ExternalMediaReferences,
         const std::atomic<bool> *cancel = nullptr) const;
+    [[nodiscard]] bool backup(const QString &destination, QString *error, BackupMode mode,
+        const std::atomic<bool> *cancel, const QByteArray &overwriteHash) const;
 private:
     QString path_;
 };

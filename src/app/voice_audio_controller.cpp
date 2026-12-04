@@ -5,6 +5,9 @@
 #include "application_context.h"
 #include "tts/voice_audio.h"
 #include "tts/audio_quality.h"
+#include "tts/voice_document.h"
+#include "roughcut/wav_exporter.h"
+#include "roughcut/rough_cut_project.h"
 #include "common/file_path_guard.h"
 #include "project/project_store.h"
 #include <QtCore/QDir>
@@ -53,13 +56,94 @@ bool makeRoom(const QDir &directory, const QString &pinned, qint64 needed, QStri
 VoiceAudioController::VoiceAudioController(ApplicationContext *context, ProjectSession *session, VoiceStudioController *document, AudioPreviewController *preview, QObject *parent)
     : QObject(parent), context_(context), session_(session), document_(document), preview_(preview)
 {
-    connect(session, &ProjectSession::aboutToChange, this, [this] { cancelAndWait(); stop(); rows_.clear(); waveforms_.clear(); preparedPath_.clear(); editKey_.clear(); emit changed(); });
+    connect(session, &ProjectSession::aboutToChange, this, [this] { cancelAndWait(); stop(); rows_.clear(); waveforms_.clear(); waveformTakes_.clear(); preparedPath_.clear(); editKey_.clear(); emit changed(); });
     connect(document, &VoiceStudioController::changed, this, [this] {
-        if (!editKey_.isEmpty() && editingKey(document_->snapshot(), segment_) != editKey_) { stop(); rows_.clear(); waveforms_.clear(); preparedPath_.clear(); editKey_.clear(); status_ = QStringLiteral("编排已变化，请重新准备试听；未应用候选不影响缓存。"); emit changed(); }
+        updateWaveforms();
+        if (!editKey_.isEmpty() && editingKey(document_->snapshot(), segment_) != editKey_) { stop(); rows_.clear(); preparedPath_.clear(); editKey_.clear(); status_ = QStringLiteral("编排已变化，请重新准备试听；未应用候选不影响缓存。"); emit changed(); }
     });
+    updateWaveforms();
 }
 VoiceAudioController::~VoiceAudioController() { cancelAndWait(); stop(); }
-void VoiceAudioController::cancelAndWait() { cancel_ = true; if (preview_) preview_->stop(); task_.waitForFinished(); ++epoch_; busy_ = false; }
+void VoiceAudioController::updateWaveforms()
+{
+    if (!document_ || !session_->unified() || session_->changingProject()) return;
+    QHash<QString, QJsonObject> current, pending;
+    for (const auto &value : document_->snapshot().value(QStringLiteral("segments")).toArray()) {
+        const auto item = value.toObject();
+        const auto id = item.value(QStringLiteral("id")).toString();
+        const auto take = item.value(QStringLiteral("selectedTake")).toObject();
+        if (take.isEmpty()) continue;
+        const QJsonObject range{{QStringLiteral("id"), take.value(QStringLiteral("id"))},
+            {QStringLiteral("sampleRate"), take.value(QStringLiteral("sampleRate"))},
+            {QStringLiteral("sha256"), take.value(QStringLiteral("sha256"))},
+            {QStringLiteral("trimStart"), take.value(QStringLiteral("trimStart"))},
+            {QStringLiteral("trimEnd"), take.value(QStringLiteral("trimEnd"))},
+            {QStringLiteral("gain"), item.value(QStringLiteral("gain"))}};
+        current.insert(id, range);
+        if (waveformTakes_.value(id) != range) pending.insert(id, range);
+    }
+    bool removed = false;
+    for (auto it = waveformTakes_.begin(); it != waveformTakes_.end();) {
+        if (current.value(it.key()) == it.value()) { ++it; continue; }
+        waveforms_.remove(it.key());
+        it = waveformTakes_.erase(it);
+        removed = true;
+    }
+    if (removed) { ++waveformRevision_; emit changed(); }
+    if (waveformRunning_ || pending.isEmpty()) return;
+
+    waveformRunning_ = true;
+    waveformCancel_ = false;
+    const auto epoch = ++waveformEpoch_;
+    auto *cancel = &waveformCancel_;
+    const auto path = session_->storagePath();
+    const QPointer<VoiceAudioController> self(this);
+    waveformTask_ = context_->submitAudioProcessing([self, path, epoch, cancel, pending] {
+        QString error;
+        ProjectStore store(path);
+        QHash<QString, QString> paths;
+        for (const auto &value : store.assets(&error)) {
+            const auto asset = value.toObject();
+            paths.insert(asset.value(QStringLiteral("id")).toString(), store.resolveAudioPath(asset.value(QStringLiteral("path")).toString()));
+        }
+        QHash<QString, QVector<WaveformPeak>> built;
+        for (auto it = pending.cbegin(); it != pending.cend() && !cancel->load(); ++it) {
+            const auto &take = it.value();
+            const auto rate = take.value(QStringLiteral("sampleRate")).toInt();
+            const auto start = qRound64(take.value(QStringLiteral("trimStart")).toString().toDouble() * 48000 / rate);
+            const auto end = qRound64(take.value(QStringLiteral("trimEnd")).toString().toDouble() * 48000 / rate);
+            const auto source = paths.value(take.value(QStringLiteral("id")).toString());
+            if (source.isEmpty() || end <= start) continue;
+            const auto expected = QByteArray::fromHex(take.value(QStringLiteral("sha256")).toString().toLatin1());
+            if (!expected.isEmpty() && RoughCutProjectSerializer::mediaSha256(source, &error, cancel) != expected) continue;
+            QVector<WaveformPeak> peaks(256, WaveformPeak{0, 0});
+            const auto gain = static_cast<float>(take.value(QStringLiteral("gain")).toDouble());
+            const bool complete = RoughCutWavExporter::stream(source, start, end, [&](const QVector<float> &block, qint64 offset) {
+                for (qsizetype i = 0; i < block.size(); ++i) {
+                    auto &peak = peaks[std::min<qint64>(255, (offset + i) * 256 / (end - start))];
+                    const auto sample = block[i] * gain;
+                    peak.min = std::min(peak.min, sample);
+                    peak.max = std::max(peak.max, sample);
+                }
+                return true;
+            }, cancel, &error);
+            if (complete) built.insert(it.key(), std::move(peaks));
+        }
+        if (self) QMetaObject::invokeMethod(self.data(), [self, epoch, pending, built] {
+            if (!self || self->waveformEpoch_ != epoch) return;
+            self->waveformRunning_ = false;
+            for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
+                self->waveformTakes_.insert(it.key(), it.value());
+                if (built.contains(it.key())) self->waveforms_.insert(it.key(), built.value(it.key()));
+            }
+            self->updateWaveforms();
+            ++self->waveformRevision_;
+            emit self->changed();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void VoiceAudioController::cancelAndWait() { waveformCancel_ = true; waveformTask_.waitForFinished(); ++waveformEpoch_; waveformRunning_ = false; cancel_ = true; if (preview_) preview_->stop(); task_.waitForFinished(); ++epoch_; busy_ = false; }
 void VoiceAudioController::stop() { if (busy_ && preparing_) { cancelAndWait(); emit changed(); } if (preview_) preview_->stop(); }
 bool VoiceAudioController::ownsPlayback() const { return preview_ && !preparedPath_.isEmpty() && preview_->sourcePath() == preparedPath_; }
 qint64 VoiceAudioController::waveformBytes() const { qint64 size = 0; for (const auto &peaks : waveforms_) size += peaks.capacity() * qint64(sizeof(WaveformPeak)); return size; }
@@ -68,14 +152,14 @@ QVariantList VoiceAudioController::waveform(const QString &id) const
     QVariantList result; for (const auto &peak : waveforms_.value(id)) result.append(QVariant::fromValue(QVariantList{peak.min, peak.max})); return result;
 }
 void VoiceAudioController::prepare(bool single) { if (!busy_) { stop(); run({}, false, false, true, single); } }
-void VoiceAudioController::exportWav(const QUrl &file, bool normalize, bool sentences, bool allowStale)
+void VoiceAudioController::exportWav(const QUrl &file, bool normalize, bool sentences, bool allowStale, bool completedOnly)
 {
     if (!file.isLocalFile()) return;
     if (sentences && QFileInfo(file.toLocalFile()).isDir()) {
         const auto directory = QDir(file.toLocalFile()).filePath(QStringLiteral("SubCue-%1-%2")
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")), QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)));
         run(QUrl::fromLocalFile(directory), normalize, true, allowStale, false);
-    } else run(file, normalize, sentences, allowStale, false);
+    } else run(file, normalize, sentences, allowStale, false, completedOnly);
 }
 void VoiceAudioController::seek(const QString &segmentId, double fraction)
 {
@@ -89,16 +173,29 @@ void VoiceAudioController::seek(const QString &segmentId, double fraction)
         return;
     }
 }
-void VoiceAudioController::run(const QUrl &file, bool normalize, bool sentences, bool allowStale, bool single)
+void VoiceAudioController::run(const QUrl &file, bool normalize, bool sentences, bool allowStale, bool single, bool completedOnly)
 {
     if (busy_) return;
     if (session_->assetMutationBlocked()) { status_ = QStringLiteral("工程正在保存或迁移，请稍候再试听或导出。"); emit changed(); return; }
     if (!document_ || !session_->unified() || session_->storagePath().isEmpty()) { status_ = QStringLiteral("当前配音工作区不可用，请新建工程后导入文稿。"); emit changed(); return; }
     if (sentences && normalize) { status_ = QStringLiteral("句级导出不逐句拉齐电平；整轨 RMS 处理只用于整篇导出。"); emit changed(); return; }
-    const auto frozen = document_->snapshot(); const auto key = editingKey(frozen, single ? document_->selectedId() : QString());
+    auto frozen = document_->snapshot();
+    if (completedOnly) {
+        QJsonArray completed;
+        for (const auto &value : frozen.value(QStringLiteral("segments")).toArray()) {
+            const auto item = value.toObject();
+            const auto take = item.value(QStringLiteral("selectedTake")).toObject();
+            if (!take.isEmpty() && take.value(QStringLiteral("inputKey")).toString().toLatin1()
+                == VoiceDocument::inputKey(frozen, item).toHex()) completed.append(item);
+        }
+        frozen.insert(QStringLiteral("segments"), completed);
+    }
+    const auto key = editingKey(frozen, single ? document_->selectedId() : QString());
     const auto segment = single ? document_->selectedId() : QString(), project = session_->storagePath(), pinned = preview_ && (preview_->playing() || preview_->loading()) ? preparedPath_ : QString();
     const auto cacheRoot = QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voice-preview-cache"));
-    auto protectedPaths = session_->inputPaths(); protectedPaths.append(context_->settingsManager.path()); protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voices.sqlite")));
+    auto protectedPaths = session_->inputPaths();
+    if (context_->projectSession && context_->projectSession != session_) protectedPaths.append(context_->projectSession->inputPaths());
+    protectedPaths.append(context_->settingsManager.path()); protectedPaths.append(QFileInfo(context_->settingsManager.path()).absoluteDir().filePath(QStringLiteral("voices.sqlite")));
     if (!file.isEmpty()) { QString error; if (!safeOutputPath(file.toLocalFile(), protectedPaths, &error)) { status_ = error; emit changed(); return; } }
     preparing_ = file.isEmpty();
     busy_ = true; progress_ = 0; cancel_ = false; auto *cancel = &cancel_; const auto epoch = ++epoch_; const QPointer<VoiceAudioController> self(this);
@@ -171,21 +268,41 @@ void VoiceAudioController::run(const QUrl &file, bool normalize, bool sentences,
             if (!self || self->epoch_ != epoch) return; self->busy_ = false; if (bytes >= 0) self->cacheBytes_ = bytes;
             bool clipping = false; for (const auto &row : rows) clipping |= row.toObject().value(QStringLiteral("clipping")).toBool();
             if (!error.isEmpty()) {
-                if (file.isEmpty()) { self->stop(); self->rows_.clear(); self->waveforms_.clear(); self->preparedPath_.clear(); self->preparedHash_.clear(); self->editKey_.clear(); }
+                if (file.isEmpty()) {
+                    self->stop(); self->rows_.clear(); self->preparedPath_.clear(); self->preparedHash_.clear(); self->editKey_.clear();
+                    if (!problem.isEmpty() && !stale && !cancel->load() && self->waveforms_.remove(problem))
+                        ++self->waveformRevision_;
+                }
                 self->status_ = error; if (!problem.isEmpty() && self->document_) self->document_->select(problem); if (stale && !cancel->load()) emit self->staleExportRequested(file, normalize, sentences);
             }
-            else if (!file.isEmpty()) self->status_ = QStringLiteral("WAV 导出完成：48kHz／24-bit PCM／单声道。%1").arg(normalize ? QStringLiteral("整轨 RMS 平均电平处理已开启（非 LUFS）。") : clipping ? QStringLiteral("编排增益导致削波，请试听并降低增益。") : QStringLiteral("未进行响度处理。"));
+            else if (!file.isEmpty()) self->status_ = QStringLiteral("WAV 导出完成：%1%2").arg(QDir::toNativeSeparators(file.toLocalFile()), clipping ? QStringLiteral(" · 音量过高，建议试听检查。") : QString());
             else if (self->document_ && editingKey(self->document_->snapshot(), segment) == key) {
-                self->rows_.clear(); self->waveforms_.clear();
-                for (const auto &value : rows) { auto row = value.toObject(); QVector<WaveformPeak> peaks; peaks.reserve(256);
-                    for (const auto &peak : row.value(QStringLiteral("waveform")).toArray()) { const auto pair = peak.toArray(); peaks.append({static_cast<float>(pair[0].toDouble()), static_cast<float>(pair[1].toDouble())}); }
-                    self->waveforms_.insert(row.value(QStringLiteral("id")).toString(), std::move(peaks)); row.remove(QStringLiteral("waveform")); self->rows_.append(row.toVariantMap()); }
+                self->rows_.clear();
+                for (const auto &value : rows) {
+                    auto row = value.toObject();
+                    const auto id = row.value(QStringLiteral("id")).toString();
+                    if (!self->waveforms_.contains(id)) {
+                        QVector<WaveformPeak> peaks;
+                        for (const auto &value : row.value(QStringLiteral("waveform")).toArray()) {
+                            const auto pair = value.toArray();
+                            peaks.append({static_cast<float>(pair[0].toDouble()), static_cast<float>(pair[1].toDouble())});
+                        }
+                        if (!peaks.isEmpty()) {
+                            self->waveforms_.insert(id, std::move(peaks));
+                            ++self->waveformRevision_;
+                        }
+                    }
+                    row.remove(QStringLiteral("waveform"));
+                    self->rows_.append(row.toVariantMap());
+                }
                 self->segment_ = segment; self->editKey_ = key; self->preparedPath_ = outputPath; self->preparedHash_ = outputHash;
                 self->status_ = reused ? QStringLiteral("已复用编排缓存。") : QStringLiteral("编排缓存已准备完成。");
                 if (clipping) self->status_ += QStringLiteral("编排增益导致削波，请降低增益。");
                 if (self->active_ && self->preview_) self->preview_->play(outputPath, outputHash);
             } else self->status_ = QStringLiteral("准备期间编排已改变，旧结果仅保留缓存，未自动播放。");
             emit self->changed();
+            if (!file.isEmpty() && !cancel->load() && !stale)
+                emit self->exportFinished(error.isEmpty(), file.toLocalFile(), self->status_);
         }, Qt::QueuedConnection);
     });
 }

@@ -79,7 +79,9 @@ private slots:
     void realFixtureCompletesAutomaticAlignmentWhenRequested();
     void unicodeMediaOpensFromDialogAndDrop();
     void projectFilesImportReopenAndRemove();
+    void asyncImportProbeRejectsChangedFilesAndOldProjects();
     void invalidImportPreservesCurrentMedia();
+    void mixedImportPreservesSrtTimes();
     void appControllerAppliesSubtitlesAndOverlayText();
     void currentSubtitleShowsAllOverlapsInDocumentOrder();
     void timelinePlayheadDoesNotDirtyStaticGeometry();
@@ -437,6 +439,35 @@ void AppControllerTests::unicodeMediaOpensFromDialogAndDrop()
     QVERIFY(controller.playback().waitForDisplayedFrame(4'000));
 }
 
+void AppControllerTests::asyncImportProbeRejectsChangedFilesAndOldProjects()
+{
+    QTemporaryDir dir;
+    auto context = makeContext(dir);
+    AppController controller(context.get());
+    const auto path = dir.filePath(QStringLiteral("copy.wav"));
+    QVERIFY(QFile::copy(mediaPath(QStringLiteral("audio.wav")), path));
+    const QList<QUrl> urls{QUrl::fromLocalFile(path)};
+    QSignalSpy prepared(&controller, &AppController::importFilesPrepared);
+    controller.prepareImportFiles(urls);
+    QTRY_COMPARE(prepared.count(), 1);
+    QVERIFY(controller.projectFiles().isEmpty());
+    QVERIFY(QFile::resize(path, 1));
+    controller.importFiles(urls);
+    QVERIFY(controller.mediaPath().isEmpty());
+    QVERIFY(controller.statusText().contains(QStringLiteral("素材已变化")));
+
+    const QList<QUrl> original{QUrl::fromLocalFile(mediaPath(QStringLiteral("audio.wav")))};
+    controller.prepareImportFiles(original);
+    controller.newProject();
+    QTest::qWait(100);
+    QCOMPARE(prepared.count(), 1);
+    controller.prepareImportFiles(original);
+    QTRY_COMPARE(prepared.count(), 2);
+    controller.importFiles(original);
+    QCOMPARE(controller.mediaPath(), original.first().toLocalFile());
+    QCOMPARE(controller.projectFiles().size(), 1);
+}
+
 void AppControllerTests::projectFilesImportReopenAndRemove()
 {
     QTemporaryDir dir;
@@ -484,6 +515,28 @@ void AppControllerTests::invalidImportPreservesCurrentMedia()
     QVERIFY(controller.playback().isOpen());
     QCOMPARE(controller.projectFiles().size(), 1);
     QVERIFY(controller.statusText().contains(QStringLiteral("未能导入")));
+}
+
+void AppControllerTests::mixedImportPreservesSrtTimes()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto context = makeContext(directory);
+    AppController controller(context.get());
+    QFile srt(directory.filePath(QStringLiteral("timed.srt")));
+    QVERIFY(srt.open(QIODevice::WriteOnly));
+    QVERIFY(srt.write("1\n00:00:00,200 --> 00:00:00,400\ntimed fixture\n") > 0);
+    srt.close();
+    const auto media = QUrl::fromLocalFile(mediaPath(QStringLiteral("cfr_av.mp4")));
+    controller.importFiles({media, QUrl::fromLocalFile(srt.fileName())}, true);
+    QCOMPARE(controller.mediaPath(), media.toLocalFile());
+    auto *subtitles = qobject_cast<SubtitleModel *>(controller.subtitleModel());
+    QVERIFY(subtitles);
+    QCOMPARE(subtitles->rowCount(), 1);
+    const auto cue = subtitles->get(0);
+    QCOMPARE(cue.value(QStringLiteral("text")).toString(), QStringLiteral("timed fixture"));
+    QCOMPARE(cue.value(QStringLiteral("startUs")).toLongLong(), qint64(200'000));
+    QCOMPARE(cue.value(QStringLiteral("endUs")).toLongLong(), qint64(400'000));
 }
 
 void AppControllerTests::appControllerAppliesSubtitlesAndOverlayText()
@@ -769,32 +822,18 @@ void AppControllerTests::connectionTestsPreserveRequestIdentity()
     RecordingHttpClient http;
     context->aiHttp = &http;
     AppController controller(context.get());
-    QSignalSpy ai(&controller, &AppController::aiConnectionTestFinished);
     QSignalSpy asr(&controller, &AppController::asrConnectionTestFinished);
     const int first = controller.nextSettingsRequestId();
     const int second = controller.nextSettingsRequestId();
     QVERIFY(second > first);
-    controller.testAiConnection(QStringLiteral("test-key"), first);
-    controller.testAsrConnection({{QStringLiteral("asrProvider"), QStringLiteral("dashscope")}}, {}, second);
-    QTRY_COMPARE(ai.count(), 1);
-    QCOMPARE(asr.count(), 1);
-    QCOMPARE(ai.first().first().toMap().value(QStringLiteral("requestId")).toInt(), first);
-    QCOMPARE(asr.first().first().toMap().value(QStringLiteral("requestId")).toInt(), second);
-    QVERIFY(!ai.first().first().toMap().value(QStringLiteral("success")).toBool());
-    QVERIFY(!asr.first().first().toMap().value(QStringLiteral("success")).toBool());
-
+    for (const int requestId : {first, second}) {
+        controller.testAsrConnection({{QStringLiteral("asrProvider"), QStringLiteral("dashscope")}}, {}, requestId);
+        QCOMPARE(asr.last().first().toMap().value(QStringLiteral("requestId")).toInt(), requestId);
+        QVERIFY(!asr.last().first().toMap().value(QStringLiteral("success")).toBool());
+    }
+    QCOMPARE(asr.count(), 2);
     QVERIFY(!controller.saveSettings({}, {}, QStringLiteral("saved-key")));
-    const QByteArray environmentKey = qgetenv("DASHSCOPE_API_KEY");
-    qunsetenv("DASHSCOPE_API_KEY");
-    controller.testAiConnection({}, second, true);
-    if (environmentKey.isNull()) qunsetenv("DASHSCOPE_API_KEY");
-    else qputenv("DASHSCOPE_API_KEY", environmentKey);
-    QCOMPARE(ai.count(), 2);
-    QCOMPARE(ai.last().first().toMap().value(QStringLiteral("requestId")).toInt(), second);
     QCOMPARE(http.sendCount, 0);
-    controller.testAiConnection(QStringLiteral("test-key"));
-    QTRY_COMPARE(ai.count(), 3);
-    QCOMPARE(ai.last().first().toMap().value(QStringLiteral("requestId")).toInt(), 0);
 }
 
 void AppControllerTests::appControllerPreflightReportsAllMissingItems()
@@ -1056,6 +1095,20 @@ void AppControllerTests::cloudSwitchConflictAndCapability()
     QVERIFY(http.canceled.load()); QVERIFY(!cloud.busy()); QTest::qWait(20);
     QVERIFY(cloud.tests().value(model).toMap().value(QStringLiteral("state")) != QStringLiteral("passed"));
     QVERIFY(!QJsonDocument::fromVariant(cloud.tests()).toJson().contains("probe-secret"));
+    http.hold = false;
+    cloud.begin();
+    const auto custom = cloud.addPreset(QStringLiteral("custom"));
+    cloud.editAccount(custom, {{QStringLiteral("baseUrl"), QStringLiteral("https://models.example.test/v1")}});
+    QVERIFY(cloud.stageKey(custom, QStringLiteral("custom-test-key")));
+    const auto customModel = cloud.addModel(custom, QStringLiteral("custom-model"), QStringLiteral("compatible-text"));
+    const auto unrelated = cloud.addPreset(QStringLiteral("moonshot"));
+    cloud.testAndSaveCapability(customModel, {});
+    QTRY_VERIFY(!cloud.busy());
+    QVERIFY2(context->cloudConfig->modelVerified(customModel), qPrintable(cloud.status()));
+    QCOMPARE(context->cloudConfig->resolveKey(custom), QStringLiteral("custom-test-key"));
+    QVERIFY(cloud.dirty());
+    QVERIFY(!QJsonDocument(context->cloudConfig->load()).toJson().contains(unrelated.toUtf8()));
+    QVERIFY(http.request.url.toString().startsWith(QStringLiteral("https://models.example.test/")));
 }
 
 void AppControllerTests::subtitleTimecodeShortcutsKeepDocumentInSync()

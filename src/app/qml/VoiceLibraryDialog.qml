@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import SubCue
 
-Dialog {
+SubDialog {
     id: dialog
 
 
@@ -23,7 +23,7 @@ Dialog {
     width: Math.min(1120, parent ? parent.width - 32 : 1120)
     height: Math.min(820, parent ? parent.height - 32 : 820)
     standardButtons: Dialog.Close
-    footer: DialogButtonBox { visible: !dialog.activePage; standardButtons: Dialog.Close; onRejected: dialog.close() }
+    footer: SubDialog.Footer { visible: !dialog.activePage; standardButtons: Dialog.Close; onRejected: dialog.close() }
     onOpened: {
         if (cloudOnly) typeTabs.currentIndex = 1
         if (controller) controller.refresh(controller.selectedProfile)
@@ -201,7 +201,7 @@ Dialog {
         RowLayout {
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText; text: controller ? controller.statusText : "" }
             SubButton { visible: controller && controller.busy; text: qsTr("取消"); onClicked: controller.cancel() }
-            BusyIndicator { running: controller && controller.busy; visible: running; implicitWidth: 24; implicitHeight: 24 }
+            SubBusyIndicator { running: Theme.animationsEnabled && controller && controller.busy }
         }
     }
     }
@@ -399,7 +399,7 @@ Dialog {
                 Label { text: qsTr("单次预计价格（人民币元，人工核对）"); color: Theme.secondaryText }
                 TextField { id: clonePrice; objectName: "cloudClonePrice"; Layout.fillWidth: true; placeholderText: qsTr("您已核对的单个音色预计价格（人民币元，可为 0）"); validator: DoubleValidator { bottom: 0; top: 10000; decimals: 6; locale: "C" } enabled: cloneUrl.enabled }
                 Label { text: qsTr("价格依据链接"); color: Theme.secondaryText }
-                TextField { id: clonePriceSource; objectName: "cloudClonePriceSource"; Layout.fillWidth: true; placeholderText: qsTr("HTTPS 价格依据链接（不含密钥或签名）"); selectByMouse: true; enabled: cloneUrl.enabled }
+                TextField { id: clonePriceSource; objectName: "cloudClonePriceSource"; text: "https://help.aliyun.com/zh/model-studio/model-pricing"; Layout.fillWidth: true; placeholderText: qsTr("HTTPS 价格依据链接（不含密钥或签名）"); selectByMouse: true; enabled: cloneUrl.enabled }
                 Label { text: qsTr("价格核对日期"); color: Theme.secondaryText }
                 TextField { id: clonePriceDate; objectName: "cloudClonePriceDate"; Layout.fillWidth: true; placeholderText: qsTr("价格核对日期 YYYY-MM-DD"); text: Qt.formatDate(new Date(), "yyyy-MM-dd"); enabled: cloneUrl.enabled }
                 Label {
@@ -789,7 +789,7 @@ Dialog {
             }
         }
     }
-    Dialog {
+    SubDialog {
         id: archiveDialog
         anchors.centerIn: parent
         title: qsTr("停用音色")

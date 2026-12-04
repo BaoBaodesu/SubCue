@@ -260,14 +260,10 @@ void SourceHygieneTests::goldenFixturesAndGeneratorRemain()
 
 void SourceHygieneTests::qmlKeepsFrozenShortcutMatrix()
 {
-    const QString source = readText(QStringLiteral("src/app/qml/Main.qml"));
-    QVERIFY(!source.isEmpty());
-    QCOMPARE(shortcutTokens(source), frozenEditorShortcuts());
-    QVERIFY(source.contains(QStringLiteral("createNextScriptCue")));
-    QVERIFY(source.contains(QStringLiteral("exportSubtitles")));
-
     const QString workspace = readText(QStringLiteral("src/app/qml/SubtitleWorkspace.qml"));
     QVERIFY(!workspace.isEmpty());
+    QVERIFY(workspace.contains(QStringLiteral("createNextScriptCue")));
+    QVERIFY(workspace.contains(QStringLiteral("exportSubtitles")));
     auto editingKeys = frozenEditorShortcuts();
     editingKeys.remove(QStringLiteral("Ctrl+O"));
     editingKeys.remove(QStringLiteral("Ctrl+I"));

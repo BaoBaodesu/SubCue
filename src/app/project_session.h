@@ -32,12 +32,16 @@ class ProjectSession final : public QObject {
     Q_PROPERTY(bool savePending READ savePending NOTIFY busyChanged)
     Q_PROPERTY(QVariantMap recoveryDrafts READ recoveryDrafts NOTIFY recoveryRestored)
     Q_PROPERTY(bool modified READ modified NOTIFY modifiedChanged)
+    Q_PROPERTY(bool needsUnifiedSave READ needsUnifiedSave NOTIFY modifiedChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
 public:
     ProjectSession(ApplicationContext *context, AppController *editor,
                    RoughCutController *roughCut, QObject *parent = nullptr);
     ~ProjectSession() override;
+    bool openVoiceDraft();
+    Q_INVOKABLE void saveVoiceDraft();
     bool active() const { return active_; }
+    bool isVoiceDraft() const { return !editor_; }
     bool unified() const { return active_ && std::holds_alternative<ProjectStore::Snapshot>(checkpoint_.data); }
     QString legacyModule() const { return unified() || !active_ ? QString() :
         (std::holds_alternative<Project>(checkpoint_.data) ? QStringLiteral("subtitle") : QStringLiteral("roughcut")); }
@@ -51,6 +55,7 @@ public:
     QVariantMap recoveryDrafts() const { return recoveryDrafts_.toVariantMap(); }
     Q_INVOKABLE void setRecoveryDrafts(const QVariantMap &drafts);
     Q_INVOKABLE QVariantList recoverableProjects() const;
+    Q_INVOKABLE void scanStartupRecovery();
     Q_INVOKABLE bool recoverProject(const QString &id);
     Q_INVOKABLE bool discardRecovery(const QString &id);
     void setVoiceServices(TtsTaskController *tasks, VoiceLibraryController *library, VoiceAudioController *audio);
@@ -58,6 +63,7 @@ public:
     bool changingProject() const { return changingProject_; }
     quint64 generation() const { return checkpoint_.sessionGeneration; }
     bool modified() const;
+    bool needsUnifiedSave() const;
     QString statusText() const { return status_; }
     void setVoiceController(VoiceStudioController *controller);
     QJsonObject voiceSnapshot() const;
@@ -68,6 +74,8 @@ public:
     Q_INVOKABLE void newProject();
     Q_INVOKABLE bool openProject(const QUrl &url, const QString &requestingModule = {});
     Q_INVOKABLE bool saveProject(const QUrl &url, const QString &requestingModule = {});
+    Q_INVOKABLE QString overwriteVersion(const QUrl &url) const;
+    Q_INVOKABLE bool saveConfirmedCopy(const QUrl &url, const QString &version);
     Q_INVOKABLE bool saveCurrentProject();
     Q_INVOKABLE bool convertProject(const QString &sourcePath, const QString &module, const QUrl &destination);
     Q_INVOKABLE bool backupProject(const QUrl &destination, bool portable = false);
@@ -77,6 +85,7 @@ public:
 signals:
     void preparingSave();
     void recoveryRestored();
+    void startupRecoveryReady(const QVariantList &projects);
     void aboutToChange();
     void changed();
     void busyChanged();
@@ -104,8 +113,11 @@ private:
     QTimer saveWaitTimer_;
     QUrl pendingSave_;
     QString pendingSaveModule_;
+    QByteArray pendingOverwriteHash_;
+    bool saveProjectImpl(const QUrl &url, const QString &requestingModule, const QByteArray &overwriteHash);
     QTimer recoveryIdleTimer_, recoveryDeadlineTimer_;
-    QFuture<void> recoveryTask_;
+    QFuture<void> recoveryTask_, recoveryScanTask_;
+    std::atomic<bool> recoveryScanCancel_{false};
     QJsonObject recoveryDrafts_, recoveryOverlay_;
     QString recoveredStoragePath_;
     ProjectManager manager_; // 仅由串行存储任务使用；退出时先等待任务。

@@ -60,6 +60,7 @@ class CloudConfigTests : public QObject {
     Q_OBJECT
 private slots:
     void migrationAndReopen();
+    void initialReviewAccountRequiresLegacyEvidence();
     void rotationAndFrozenTask();
     void failuresAndConflict();
     void rejectsUnsafeMetadata();
@@ -81,13 +82,28 @@ void CloudConfigTests::migrationAndReopen()
     QVERIFY2(store.initialize(legacy, &error), qPrintable(error));
     auto state = store.load(&error);
     QCOMPARE(state.value(QStringLiteral("bindings")).toArray().size(), 5);
-    QCOMPARE(state.value(QStringLiteral("accounts")).toArray().size(), 2);
+    QCOMPARE(state.value(QStringLiteral("accounts")).toArray().size(), 1);
     QVERIFY(keys.values.isEmpty());
     CloudConfigStore reopened(path, &keys);
     QVERIFY(reopened.initialize({}, &error));
     QCOMPARE(reopened.load(), state);
     SettingsManager settings(directory.filePath(QStringLiteral("settings.json")));
     QVERIFY(!settings.load().contains(QStringLiteral("ttsConnectionReadError")));
+}
+void CloudConfigTests::initialReviewAccountRequiresLegacyEvidence()
+{
+    QTemporaryDir directory; MemoryCredentials keys; QString error;
+    CloudConfigStore fresh(directory.filePath(QStringLiteral("fresh.sqlite")), &keys);
+    QVERIFY2(fresh.initialize(SettingsManager::defaults(), &error), qPrintable(error));
+    QVERIFY(fresh.load().value(QStringLiteral("accounts")).toArray().isEmpty());
+
+    keys.values.insert(QStringLiteral("SubCue/AIReview/qwen_omni"), QStringLiteral("old-review-key"));
+    CloudConfigStore legacy(directory.filePath(QStringLiteral("legacy.sqlite")), &keys);
+    QVERIFY2(legacy.initialize(SettingsManager::defaults(), &error), qPrintable(error));
+    const auto accounts = legacy.load().value(QStringLiteral("accounts")).toArray();
+    QCOMPARE(accounts.size(), 1);
+    QCOMPARE(accounts.first().toObject().value(QStringLiteral("id")).toString(), QStringLiteral("legacy-review"));
+    QVERIFY(accounts.first().toObject().value(QStringLiteral("credentialRef")).toString().isEmpty());
 }
 void CloudConfigTests::rotationAndFrozenTask()
 {
@@ -190,6 +206,10 @@ void CloudConfigTests::asrUsesUnifiedSnapshot()
     QVERIFY(store.save(draft, 0, {{QStringLiteral("work"), {CloudSecretAction::Replace, QStringLiteral("sentinel-unified")}}}, &error));
     keys.values.insert(QStringLiteral("SubCue/ASR/dashscope"), QStringLiteral("legacy-must-not-be-used"));
     auto settings = SettingsManager::defaults();
+    QVERIFY(!store.resolveAsr(&settings, &key, &error));
+    QVERIFY(key.isEmpty());
+    QVERIFY(error.contains(QStringLiteral("尚未验证")));
+    QVERIFY(store.markModelVerified(QStringLiteral("asr-work"), 1, &error));
     QVERIFY2(store.resolveAsr(&settings, &key, &error), qPrintable(error));
     QCOMPARE(key, QStringLiteral("sentinel-unified"));
     QCOMPARE(settings.value(QStringLiteral("asrModel")).toString(), QStringLiteral("fun-asr-flash"));

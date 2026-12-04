@@ -71,6 +71,21 @@ QRectF toRect(const TimelineSceneRect &rect)
     return QRectF(rect.x, rect.y, rect.width, rect.height);
 }
 
+QVector<qint64> rulerLabelTicks(const TimelineViewport &viewport, double width, const QFont &font)
+{
+    auto ticks = viewport.rulerTickMs(width);
+    const auto interval = viewport.rulerIntervalMs();
+    const QFontMetricsF metrics(font);
+    // 刻度线继续显示；只省略右侧空间不足的文字。
+    while (!ticks.isEmpty()) {
+        const auto time = ticks.constLast();
+        const auto text = TimelineViewport::formatRulerLabel(time, interval);
+        if (viewport.xAtTime(MediaTime::fromMilliseconds(time)) + 4.0 + metrics.horizontalAdvance(text) <= width) break;
+        ticks.removeLast();
+    }
+    return ticks;
+}
+
 void clearChildren(QSGNode *node)
 {
     if (node == nullptr) {
@@ -161,7 +176,9 @@ QVariantMap TimelineSceneItem::dragPreview() const
             target = QStringLiteral("字幕边界");
     }
     return {{QStringLiteral("startUs"), cue.start.microseconds()}, {QStringLiteral("endUs"), cue.end.microseconds()},
-        {QStringLiteral("deltaUs"), row >= 0 ? cue.start.microseconds() - subtitles_.at(row).start.microseconds() : qint64{0}},
+        {QStringLiteral("deltaUs"), row < 0 ? qint64{0}
+            : pressedMode_ == 2 ? cue.end.microseconds() - subtitles_.at(row).end.microseconds()
+            : cue.start.microseconds() - subtitles_.at(row).start.microseconds()},
         {QStringLiteral("overlap"), overlap}, {QStringLiteral("target"), target}};
 }
 
@@ -1036,14 +1053,14 @@ bool TimelineSceneItem::rulerLabelsNeedRebuild() const
     if (rulerFont().toString() != rulerLabels_.fontKey) {
         return true;
     }
-    return viewport_.rulerTickMs(width()) != rulerLabels_.tickMs;
+    return rulerLabelTicks(viewport_, width(), rulerFont()) != rulerLabels_.tickMs;
 }
 
 void TimelineSceneItem::rebuildRulerLabelLayouts()
 {
     const QFont font = rulerFont();
     const qint64 interval = std::max<qint64>(1, viewport_.rulerIntervalMs());
-    const QVector<qint64> ticks = viewport_.rulerTickMs(width());
+    const QVector<qint64> ticks = rulerLabelTicks(viewport_, width(), font);
     const qreal dpr = window() != nullptr ? window()->effectiveDevicePixelRatio() : 1.0;
 
     rulerLabels_.intervalMs = interval;

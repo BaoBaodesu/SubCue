@@ -318,16 +318,16 @@ void RoughCutController::loadMedia(const QUrl &url)
             if (controller->ownsSharedAudio_) controller->bindSharedAudioDevice();
             controller->mediaPath_ = QFileInfo(path).canonicalFilePath();
             controller->mediaInfo_ = info;
+            const auto projectIdentity = controller->projectData_.state.value(QStringLiteral("projectIdentity"));
+            const auto sequenceRate = controller->projectData_.state.value(QStringLiteral("sequenceFrameRate"));
             controller->projectData_ = {};
+            controller->projectData_.state.insert(QStringLiteral("projectIdentity"), projectIdentity);
+            controller->projectData_.state.insert(QStringLiteral("sequenceFrameRate"), sequenceRate);
             controller->projectData_.mediaSha256 = mediaHash;
             const QFileInfo mediaFile(path);
             controller->projectData_.state.insert(QStringLiteral("mediaSize"), mediaFile.size());
             controller->projectData_.state.insert(QStringLiteral("mediaMtime"), mediaFile.lastModified().toMSecsSinceEpoch());
             controller->projectData_.state.insert(QStringLiteral("timelineOptions"), OmniReviewSettingsStore::toJsonPatch(OmniReviewSettingsStore::fromJson(controller->context_->settings)));
-            if (info.videoStreamIndex >= 0) {
-                const auto &video = info.streams.at(info.videoStreamIndex);
-                controller->projectData_.state.insert(QStringLiteral("sequenceFrameRate"), QStringLiteral("%1/%2").arg(video.frameRateNumerator).arg(video.frameRateDenominator));
-            }
             controller->analysisWords_.clear();
             controller->sampleRate_ = stream.sampleRate;
             controller->channels_ = stream.channels;
@@ -336,7 +336,7 @@ void RoughCutController::loadMedia(const QUrl &url)
             controller->timeline_.clear();
             controller->history_.clear();
             controller->historyIndex_ = 0;
-            controller->projectPath_.clear();
+            if (projectIdentity.toObject().value(QStringLiteral("id")).toString().isEmpty()) controller->projectPath_.clear();
             controller->analysisVersion_ = 0;
             controller->auxiliaryResults_.clear();
             controller->setBusy(false);
@@ -639,18 +639,37 @@ void RoughCutController::relinkMedia(const QUrl &url)
     });
 }
 
-QString RoughCutController::sequenceFrameRate() const
+QString RoughCutController::sequenceFrameRateChoice() const
 {
     return projectData_.state.value(QStringLiteral("sequenceFrameRate")).toString(QStringLiteral("60/1"));
 }
 
+QStringList RoughCutController::sequenceFrameRateChoices() const
+{
+    QStringList choices{QStringLiteral("24000/1001"), QStringLiteral("24/1"), QStringLiteral("30000/1001"),
+        QStringLiteral("30/1"), QStringLiteral("60000/1001"), QStringLiteral("60/1")};
+    const auto stored = sequenceFrameRateChoice();
+    if (stored == QStringLiteral("25/1") || stored == QStringLiteral("50/1")) choices.append(stored);
+    choices.append(QStringLiteral("source"));
+    return choices;
+}
+
+QString RoughCutController::sequenceFrameRate() const
+{
+    const auto choice = sequenceFrameRateChoice();
+    if (choice != QStringLiteral("source")) return choice;
+    if (hasVideo()) {
+        const auto &video = mediaInfo_.streams.at(mediaInfo_.videoStreamIndex);
+        const auto rate = QStringLiteral("%1/%2").arg(video.frameRateNumerator).arg(video.frameRateDenominator);
+        if (sequenceFrameRateChoices().contains(rate)) return rate;
+    }
+    return QStringLiteral("60/1");
+}
+
 void RoughCutController::setSequenceFrameRate(const QString &rate)
 {
-    if (busy_ || sequenceFrameRate() == rate) return;
-    const QStringList allowed{QStringLiteral("24/1"), QStringLiteral("25/1"), QStringLiteral("30/1"),
-        QStringLiteral("50/1"), QStringLiteral("60/1"), QStringLiteral("24000/1001"),
-        QStringLiteral("30000/1001"), QStringLiteral("60000/1001")};
-    if (!allowed.contains(rate)) { setStatus(QStringLiteral("尚不支持此序列帧率。")); return; }
+    if (busy_ || sequenceFrameRateChoice() == rate) return;
+    if (!sequenceFrameRateChoices().contains(rate)) { setStatus(QStringLiteral("尚不支持此序列帧率。")); return; }
     projectData_.state.insert(QStringLiteral("sequenceFrameRate"), rate);
     refreshModified();
     emit projectChanged();
@@ -659,6 +678,11 @@ void RoughCutController::setSequenceFrameRate(const QString &rate)
 QString RoughCutController::xmlExportReason() const
 {
     if (!mediaAvailable()) return QStringLiteral("素材离线或尚未关联媒体。");
+    if (hasVideo() && mediaInfo_.cfrVerified) {
+        const auto &video = mediaInfo_.streams.at(mediaInfo_.videoStreamIndex);
+        if (!XmemlExporter::supportsSourceFrameRate(video.frameRateNumerator, video.frameRateDenominator))
+            return QStringLiteral("Premiere XML 不支持源帧率 %1/%2，可导出 WAV。").arg(video.frameRateNumerator).arg(video.frameRateDenominator);
+    }
     if (analysisStale()) return QStringLiteral("分析输入已改变，请重新分析后导出。");
     if (!projectData_.state.value(QStringLiteral("timelineFrameError")).toString().isEmpty())
         return projectData_.state.value(QStringLiteral("timelineFrameError")).toString();
@@ -1182,17 +1206,32 @@ void RoughCutController::startAuxiliaryRecognition()
                 controller->finishJobWithoutResults(QStringLiteral("辅助识别已取消。"));
                 return;
             }
+            const auto failures = std::count_if(results.cbegin(), results.cend(),
+                [](const RoughCutAuxiliaryResult &result) { return result.funAsrFailed; });
+            if (results.isEmpty() || failures == results.size()) {
+                controller->finishJobWithoutResults(QStringLiteral("辅助识别失败：没有片段获得有效转写。"));
+                return;
+            }
+            Edit edit;
+            edit.beforeBase = controller->model_.baseDecisions();
+            edit.auxiliary = qMakePair(controller->auxiliaryResults_, results);
             controller->auxiliaryResults_ = results;
-            controller->model_.applyAuxiliaryResults(controller->auxiliaryResults_, providerName);
+            controller->model_.applyAuxiliaryResults(results, providerName);
+            edit.afterBase = controller->model_.baseDecisions();
+            controller->history_.resize(controller->historyIndex_);
+            controller->history_.append(std::move(edit));
+            ++controller->historyIndex_;
             controller->rebuildTimeline();
             controller->progressPercent_ = 100;
             controller->setBusy(false);
             emit controller->progressChanged();
             emit controller->resultsChanged();
             emit controller->canAiReviewChanged();
+            emit controller->historyChanged();
             controller->refreshModified();
-            controller->setStatus(QStringLiteral("辅助识别完成：%1 个片段；一致结果已更新，冲突保持 REVIEW。")
-                .arg(controller->auxiliaryResults_.size()));
+            controller->setStatus(failures > 0
+                ? QStringLiteral("辅助识别部分失败：%1 个成功，%2 个失败。请复核未通过的片段。").arg(results.size() - failures).arg(failures)
+                : QStringLiteral("辅助识别完成：%1 个片段；冲突片段仍待复核。").arg(results.size()));
         });
     });
 }
@@ -1268,6 +1307,8 @@ void RoughCutController::locateResult(int row)
     });
     if (found == timeline_.cend()) {
         timelineItem_->setSelectedCueId(QString());
+        stopTimeline();
+        if (sampleRate_ > 0) seek(model_.recording().at(row).startSample * 1000 / sampleRate_);
         return;
     }
     stopTimeline();
@@ -1275,6 +1316,12 @@ void RoughCutController::locateResult(int row)
     timelineItem_->setSelectedCueId(QString::number(row));
     timelineItem_->setPlayheadUs(timeUs);
     timelineItem_->ensureTimeVisible(timeUs);
+}
+bool RoughCutController::resultOnTimeline(int row) const
+{
+    return std::any_of(timeline_.cbegin(), timeline_.cend(), [row](const RoughCutTimelineClip &clip) {
+        return clip.recordingIndex == row;
+    });
 }
 
 void RoughCutController::audition(int row)
@@ -1386,6 +1433,28 @@ void RoughCutController::restoreAutoDecision(int row)
     if (busy_ || row < 0 || row >= model_.decisions().size() || !model_.decisions().at(row).userDecision) return;
     const Edit edit{row, model_.decisions().at(row).userDecision, std::nullopt};
     history_.resize(historyIndex_); history_.append(edit); ++historyIndex_; applyEdit(edit, true);
+}
+
+void RoughCutController::decidePending(const QString &value)
+{
+    if (busy_) return;
+    const auto decision = parseDecision(value);
+    if (!decision && value != QLatin1String("auto")) return;
+    Edit edit;
+    edit.beforeBase = model_.baseDecisions();
+    edit.afterBase = edit.beforeBase;
+    bool changed = false;
+    for (qsizetype i = 0; i < edit.afterBase.size(); ++i) {
+        if (model_.decisions().at(i).effectiveDecision() != RoughCutDecision::Review
+            || edit.afterBase.at(i).userDecision == decision) continue;
+        edit.afterBase[i].userDecision = decision;
+        changed = true;
+    }
+    if (!changed) return;
+    history_.resize(historyIndex_);
+    history_.append(edit);
+    ++historyIndex_;
+    applyEdit(edit, true);
 }
 
 void RoughCutController::undo()
@@ -1583,9 +1652,6 @@ void RoughCutController::rebuildTimeline()
     if (hasVideo() && mediaInfo_.cfrVerified && !timeline_.isEmpty()) {
         QString error;
         auto request = exportRequest(&error);
-        const auto &video = mediaInfo_.streams.at(mediaInfo_.videoStreamIndex);
-        request.frameRateNumerator = video.frameRateNumerator;
-        request.frameRateDenominator = video.frameRateDenominator;
         const auto ranges = error.isEmpty() ? XmemlExporter::conformSourceRanges(request, &error) : QList<RoughCutSourceClip>{};
         if (ranges.size() == timeline_.size()) {
             const auto original = timeline_;
@@ -1608,6 +1674,7 @@ void RoughCutController::rebuildTimeline()
 void RoughCutController::applyEdit(const Edit &edit, bool forward)
 {
     if (!edit.beforeBase.isEmpty() || !edit.afterBase.isEmpty()) {
+        if (edit.auxiliary) auxiliaryResults_ = forward ? edit.auxiliary->second : edit.auxiliary->first;
         model_.replaceBaseDecisions(forward ? edit.afterBase : edit.beforeBase, false);
         rebuildTimeline();
         emit historyChanged();

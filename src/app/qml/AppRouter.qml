@@ -12,9 +12,14 @@ ApplicationWindow {
     minimumWidth: Math.min(860, Screen.desktopAvailableWidth)
     minimumHeight: Math.min(560, Screen.desktopAvailableHeight - 64)
     visible: true
-    title: (appRouter.workspace === "voice" ? qsTr("SubCue · AI 配音") : appRouter.workspace === "roughcut" ? qsTr("SubCue · 自动粗剪") : qsTr("SubCue · 自动字幕打轴"))
-           + ((sharedProject && sharedProject.active ? sharedProject.modified
-               : (appRouter.workspace === "roughcut" ? roughCut.modified : editor.modified)) ? " *" : "")
+    property bool deferInitialWorkspace: false
+    property bool initialWorkspaceLoaded: false
+    title: projectCaption === "" ? "SubCue" : "SubCue · " + projectCaption
+    readonly property string projectCaption: {
+        if (!sharedProject || !sharedProject.active) return ""
+        const name = sharedProject.path === "" ? qsTr("未命名工程") : sharedProject.path.replace(/\\/g, "/").split("/").pop()
+        return name + (sharedProject.unified ? "" : qsTr("（旧格式）")) + (sharedProject.modified ? " *" : "")
+    }
     flags: Qt.Window | (nativeTheme.expandedClientArea ? (Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint) : 0)
     color: nativeTheme.expandedClientArea ? Theme.titleBar : Theme.background
     topPadding: SafeArea.margins.top
@@ -34,10 +39,20 @@ ApplicationWindow {
 
     Component.onCompleted: {
         nativeTheme.applyDarkTitleBar(appWindow, Theme.titleBar, Theme.text, Theme.border)
-        Qt.callLater(function() { if (sharedProject) { recoveryDialog.projects = sharedProject.recoverableProjects(); if (recoveryDialog.projects.length > 0) recoveryDialog.open() } })
+        if (sharedProject) sharedProject.scanStartupRecovery()
+    }
+    Connections {
+        target: appWindow.sharedProject
+        function onStartupRecoveryReady(projects) {
+            if (appWindow.allowClose || appWindow.modalEditing || appWindow.storageBusy || projects.length === 0) return
+            recoveryDialog.projects = projects
+            recoveryDialog.open()
+        }
     }
     onVisibilityChanged: if (visible) nativeTheme.applyDarkTitleBar(appWindow, Theme.titleBar, Theme.text, Theme.border)
     onClosing: function(close) {
+        projectMenu.close()
+        gpuQueueMenu.close()
         // 保存/打开进行中先等它完成再关闭：取消进行中的保存会让用户“刚保存过”却又看到未保存提示和失败弹窗。
         if (storageBusy) { close.accepted = false; closeAfterStorage = true; return }
         if (allowClose) {
@@ -46,6 +61,7 @@ ApplicationWindow {
             editor.shutdown()
             return
         }
+        if (quickPanel) quickPanel.captureSession()
         if (!commitAllDrafts()) { close.accepted = false; return }
         if (editor.modified || roughCut.modified || (voiceController && voiceController.modified)) {
             close.accepted = false
@@ -75,55 +91,53 @@ ApplicationWindow {
     readonly property var ttsController: typeof ttsTasks === "undefined" ? null : ttsTasks
     readonly property var voicesController: typeof voiceLibrary === "undefined" ? null : voiceLibrary
     readonly property var voiceController: typeof voiceStudio === "undefined" ? null : voiceStudio
+    readonly property var subtitleWorkspace: subtitleLoader.item
+    readonly property var roughWorkspace: roughLoader.item
+    readonly property var voiceWorkspace: voiceLoader.item ? voiceLoader.item.projectView : null
+    readonly property var quickPanel: voiceLoader.item ? voiceLoader.item.quickView : null
     readonly property bool storageBusy: sharedProject ? sharedProject.busy : false
     property bool closeAfterStorage: false
     property url restoreSource: ""
-    property string conversionWorkspace: "subtitle"
     property var pendingLeave: null
     function collectRecoveryDrafts() {
         if (!sharedProject || !sharedProject.unified) return
-        const voice = voiceWorkspace.recoveryFields(), subtitle = subtitleWorkspace.recoveryFields()
+        const voice = voiceWorkspace ? voiceWorkspace.recoveryFields() : null
+        const subtitle = subtitleWorkspace ? subtitleWorkspace.recoveryFields() : null
         const drafts = sharedProject.recoveryDrafts || {}
         const next = ({})
         if (voice === null ? drafts.voice : voice.id) next.voice = voice === null ? drafts.voice : voice
         if (subtitle === null ? drafts.subtitle : subtitle.id) next.subtitle = subtitle === null ? drafts.subtitle : subtitle
         sharedProject.setRecoveryDrafts(next)
     }
-    Timer { interval: 250; repeat: true; running: !appWindow.allowClose; onTriggered: appWindow.collectRecoveryDrafts() }
+    readonly property bool recoveryEditing: (!!voiceWorkspace && voiceWorkspace.draftDirty && !!voiceWorkspace.draftId)
+        || (!!subtitleWorkspace && ((subtitleWorkspace.draftChanged && subtitleWorkspace.draftActive) || Object.keys(subtitleWorkspace.styleDraft).length > 0))
+    onRecoveryEditingChanged: if (!allowClose) Qt.callLater(collectRecoveryDrafts)
+    Timer { interval: 250; repeat: true; running: !appWindow.allowClose && appWindow.recoveryEditing; onTriggered: appWindow.collectRecoveryDrafts() }
     property string fileWorkspace: "subtitle"
-    readonly property bool modalEditing: popupDepth > 0 || unsavedDialog.visible || saveProjectDialog.visible || openProjectDialog.visible
+    property bool savingCopy: false
+    readonly property bool modalEditing: popupDepth > 0 || projectMenu.visible || gpuQueueMenu.visible || modalDialogOpen
+    readonly property bool modalDialogOpen: unsavedDialog.visible || saveProjectDialog.visible || openProjectDialog.visible
+        || recoveryDialog.visible || discardRecoveryDialog.visible
         || resultDialog.visible || shortcutsDialog.visible || backupDialog.visible || backupFileDialog.visible
-        || restoreSourceDialog.visible || restoreTargetDialog.visible || convertTargetDialog.visible || projectMenu.visible || gpuQueueMenu.visible || ttsTasksDialog.visible || voiceCreationDialog.visible || voiceLibraryDialog.visible
+        || restoreSourceDialog.visible || ttsTasksDialog.visible
+        || (!!voiceLoader.item && voiceLoader.item.dialogOpen)
+        || restoreTargetDialog.visible || overwriteProjectDialog.visible
         || (settingsWindow && settingsWindow.visible)
-    Component { id: settingsWindowComponent; SettingsWindow { controller: editor } }
     property var settingsWindow: null
     function openSettings(categoryId, fieldId) {
-        if (!settingsWindow) settingsWindow = settingsWindowComponent.createObject(appWindow)
-        settingsWindow.route(categoryId || "asr", fieldId || "")
+        if (!settingsWindow) {
+            const component = Qt.createComponent(Qt.resolvedUrl("SettingsWindow.qml"), Component.PreferSynchronous)
+            settingsWindow = component.createObject(appWindow, { controller: editor })
+            if (!settingsWindow) {
+                showResult(false, "", component.errorString(), null)
+                return
+            }
+        }
+        settingsWindow.route(categoryId || "cloud", fieldId || "")
         settingsWindow.show()
         settingsWindow.requestActivate()
     }
     TtsTasksDialog { id: ttsTasksDialog; objectName: "ttsTasksDialog"; anchors.centerIn: parent; controller: appWindow.ttsController }
-    VoiceLibraryDialog {
-        id: voiceLibraryDialog
-        objectName: "voiceLibraryDialog"
-        anchors.centerIn: parent
-        cloudOnly: true
-        controller: appWindow.voicesController
-        preview: typeof audioPreview === "undefined" ? null : audioPreview
-        onUseVoice: function(versionId, displayName) {
-            if (voiceController && voiceWorkspace.commitPending())
-                voiceWorkspace.assignVoice(versionId, voiceController.defaultVoiceVersionId === "" ? "default" : "selected", displayName)
-        }
-    }
-    VoiceCreationPanel {
-        id: voiceCreationDialog
-        anchors.centerIn: parent
-        controller: typeof voiceCreation === "undefined" ? null : voiceCreation
-        preview: typeof audioPreview === "undefined" ? null : audioPreview
-        enginePython: voiceWorkspace.enginePython
-        modelDirectory: voiceWorkspace.modelDirectory
-    }
     Connections {
         target: typeof voiceCreation === "undefined" ? null : voiceCreation
         function onPackageSaved(id) {
@@ -132,11 +146,18 @@ ApplicationWindow {
         }
     }
     function controllerFor(workspace) { return workspace === "voice" ? voiceController : workspace === "roughcut" ? roughCut : editor }
-    function commitAllDrafts() { return subtitleWorkspace.commitPendingCue() && voiceWorkspace.commitPending() }
+    function commitAllDrafts() {
+        return (!subtitleWorkspace || subtitleWorkspace.commitPendingCue()) && (!voiceWorkspace || voiceWorkspace.commitPending())
+    }
+    function captureWorkspaceSessions() {
+        if (subtitleWorkspace) subtitleWorkspace.captureSession()
+        if (roughWorkspace) roughWorkspace.captureSession()
+        if (voiceWorkspace) voiceWorkspace.captureSession()
+    }
     function cancelLeave() { pendingLeave = null }
-    function beginLeave(workspaces, action) {
+    function beginLeave(workspaces, action, combined = false) {
         if (pendingLeave || !commitAllDrafts()) return
-        pendingLeave = { workspaces: workspaces, step: 0, action: action, waiting: false }
+        pendingLeave = { workspaces: workspaces, step: 0, action: action, waiting: false, combined: combined }
         advanceLeave()
     }
     function advanceLeave() {
@@ -145,6 +166,9 @@ ApplicationWindow {
             const workspace = pendingLeave.workspaces[pendingLeave.step]
             if (controllerFor(workspace).modified) {
                 unsavedDialog.workspace = workspace
+                unsavedDialog.combined = pendingLeave.combined
+                unsavedDialog.dirtyNames = pendingLeave.workspaces.filter(item => controllerFor(item).modified)
+                    .map(item => item === "voice" ? qsTr("AI 配音") : item === "roughcut" ? qsTr("自动粗剪") : qsTr("字幕编辑")).join("、")
                 unsavedDialog.open()
                 return
             }
@@ -159,23 +183,25 @@ ApplicationWindow {
     function requestLeaveAll(action) {
         const workspaces = appRouter.workspace === "roughcut" ? ["roughcut", "subtitle"] : ["subtitle", "roughcut"]
         if (voiceController) workspaces.push("voice")
-        beginLeave(workspaces, action)
+        beginLeave(workspaces, action, !!sharedProject && sharedProject.unified)
     }
-    function requestSave(workspace, saveAs) {
+    function requestSave(workspace, saveAs) { requestSaveWithFormat(workspace, saveAs, false) }
+    function requestSaveWithFormat(workspace, saveAs, convert) {
         const controller = controllerFor(workspace)
+        savingCopy = saveAs || convert
         if (sharedProject && sharedProject.active) {
             if (!commitAllDrafts()) { cancelLeave(); return }
-            subtitleWorkspace.captureSession()
-            roughWorkspace.captureSession()
-            voiceWorkspace.captureSession()
+            captureWorkspaceSessions()
             appWindow.collectRecoveryDrafts()
             fileWorkspace = workspace
-            if (!saveAs && sharedProject.path !== "") {
+            convert = convert || sharedProject.needsUnifiedSave
+            savingCopy = savingCopy || convert
+            if (!savingCopy && sharedProject.path !== "") {
                 if (!sharedProject.saveCurrentProject()) cancelLeave()
             } else {
-                saveProjectDialog.nameFilters = sharedProject.unified ? [qsTr("SubCue 统一工程 (*.subcue-project)")]
+                saveProjectDialog.nameFilters = sharedProject.unified || convert ? [qsTr("SubCue 统一工程 (*.subcue-project)")]
                     : (sharedProject.legacyModule === "roughcut" ? [qsTr("SubCue 粗剪工程 (*.subcue-roughcut)")] : [qsTr("SubCue 字幕工程 (*.subcue)")])
-                saveProjectDialog.defaultSuffix = sharedProject.unified ? "subcue-project"
+                saveProjectDialog.defaultSuffix = sharedProject.unified || convert ? "subcue-project"
                     : (sharedProject.legacyModule === "roughcut" ? "subcue-roughcut" : "subcue")
                 saveProjectDialog.open()
             }
@@ -196,19 +222,24 @@ ApplicationWindow {
     }
     function requestOpen(workspace) {
         fileWorkspace = workspace
-        openProjectDialog.nameFilters = workspace === "voice" ? [qsTr("SubCue 统一工程 (*.subcue-project)")] : workspace === "roughcut"
-            ? [qsTr("SubCue 粗剪工程 (*.subcue-roughcut)"), qsTr("SubCue 统一工程 (*.subcue-project)")]
-            : [qsTr("SubCue 字幕工程 (*.subcue)"), qsTr("SubCue 统一工程 (*.subcue-project)")]
+        openProjectDialog.nameFilters = [qsTr("所有 SubCue 工程 (*.subcue-project *.subcue *.subcue-roughcut)")]
         openProjectDialog.open()
     }
     function finishSave(workspace, success, path, message) {
+        const retryCopy = savingCopy
+        const retryConversion = retryCopy && sharedProject && !sharedProject.unified && /\.subcue-project$/i.test(String(path))
+        const retry = function() { appWindow.requestSaveWithFormat(workspace, retryCopy, retryConversion) }
         if (!success || !sharedProject || !sharedProject.active)
-            showResult(success, path, message, function() { appWindow.requestSave(workspace, false) })
+            showResult(success, path, message, retry)
         if (!pendingLeave || !pendingLeave.waiting
             || pendingLeave.workspaces[pendingLeave.step] !== workspace) return
-        if (!success || controllerFor(workspace).modified) { cancelLeave(); showResult(false, path, message || qsTr("保存期间产生了新编辑，请重新保存。"), function() { appWindow.requestSave(workspace, false) }); return }
+        if (!success || (pendingLeave.combined ? sharedProject.modified : controllerFor(workspace).modified)) {
+            cancelLeave()
+            showResult(false, path, message || qsTr("保存期间产生了新编辑，请重新保存。"), retry)
+            return
+        }
         pendingLeave.waiting = false
-        ++pendingLeave.step
+        pendingLeave.step = pendingLeave.combined ? pendingLeave.workspaces.length : pendingLeave.step + 1
         advanceLeave()
     }
     function showResult(success, path, message, retry) {
@@ -223,7 +254,7 @@ ApplicationWindow {
         target: roughCut
         function onProjectSaveFinished(success, path, message) { if (!sharedProject || !sharedProject.active) appWindow.finishSave("roughcut", success, path, message) }
         function onProjectOpenFinished(success, path, message) { if ((!sharedProject || !sharedProject.active) && !path.toLowerCase().endsWith(".subcue-project")) appWindow.showResult(success, path, message, function() { appWindow.requestOpen("roughcut") }) }
-        function onExportFinished(success, path, message) { appWindow.showResult(success, path, message, function() { roughWorkspace.requestExport() }) }
+        function onExportFinished(success, path, message) { appWindow.showResult(success, path, message, function() { roughWorkspace.retryExport() }) }
     }
     Connections {
         target: editor
@@ -232,20 +263,36 @@ ApplicationWindow {
         function onExportFinished(success, message, paths) { appWindow.showResult(success, paths.length ? paths[0] : "", message, function() { subtitleWorkspace.requestExport() }) }
     }
     Connections {
+        target: typeof voiceAudio === "undefined" ? null : voiceAudio
+        function onExportFinished(success, path, message) {
+            appWindow.showResult(success, success ? path : "", message, function() { voiceWorkspace.requestExport() })
+        }
+    }
+    Connections {
+        target: quickPanel ? quickPanel.audio : null
+        function onExportFinished(success, path, message) {
+            appWindow.showResult(success, success ? path : "", message, function() { quickPanel.requestExport() })
+        }
+    }
+    Connections {
         target: sharedProject
         function onRecoveryRestored() {
-            voiceWorkspace.restoreRecoveryFields(sharedProject.recoveryDrafts.voice)
-            subtitleWorkspace.restoreRecoveryFields(sharedProject.recoveryDrafts.subtitle)
+            const drafts = sharedProject.recoveryDrafts
+            if (voiceWorkspace) voiceWorkspace.restoreRecoveryFields(drafts.voice)
+            else if (drafts.voice) voiceLoader.active = true
+            if (subtitleWorkspace) subtitleWorkspace.restoreRecoveryFields(drafts.subtitle)
+            else if (drafts.subtitle) subtitleLoader.active = true
         }
         function onPreparingSave() {
             if (!appWindow.commitAllDrafts()) { sharedProject.cancel(); return }
-            subtitleWorkspace.captureSession()
-            roughWorkspace.captureSession()
-            voiceWorkspace.captureSession()
+            appWindow.captureWorkspaceSessions()
             appWindow.collectRecoveryDrafts()
         }
         function onSaved(success, path, message) { if (!appWindow.allowClose) appWindow.finishSave(fileWorkspace, success, path, message) }
-        function onOpened(success, path, message) { if (!appWindow.allowClose) appWindow.showResult(success, path, message) }
+        function onOpened(success, path, message) {
+            if (!appWindow.allowClose && (!success || /离线|中断|缺失/.test(message)))
+                appWindow.showResult(success, path, message)
+        }
         function onBackedUp(success, path, message) { if (!appWindow.allowClose) appWindow.showResult(success, path, message) }
         function onBusyChanged() {
             if (!sharedProject.busy && closeAfterStorage) {
@@ -254,13 +301,22 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    SubDialog {
         id: recoveryDialog; objectName: "recoveryDialog"; title: qsTr("恢复未保存的工作")
         property var projects: []
+        property string failure
+        onOpened: failure = ""
         anchors.centerIn: parent; width: Math.min(640, appWindow.width - 48); height: Math.min(420, appWindow.height - 64)
         modal: true; standardButtons: Dialog.Close
         contentItem: ListView {
             clip: true; model: recoveryDialog.projects; ScrollBar.vertical: SubScrollBar {}
+            header: Label {
+                width: ListView.view.width
+                visible: text !== ""
+                text: recoveryDialog.failure || (recoveryDialog.projects.length === 0 ? qsTr("当前没有可恢复的未保存草稿。") : "")
+                wrapMode: Text.Wrap
+                color: recoveryDialog.failure ? Theme.warning : Theme.text
+            }
             delegate: ItemDelegate {
                 required property var modelData; width: ListView.view.width
                 contentItem: ColumnLayout {
@@ -268,21 +324,37 @@ ApplicationWindow {
                     Label { text: qsTr("恢复时间：%1").arg(new Date(modelData.time).toLocaleString(Qt.locale(), "yyyy-MM-dd HH:mm:ss")); color: Theme.secondaryText }
                     RowLayout {
                         SubButton { text: qsTr("恢复草稿"); onClicked: { const id = modelData.id; recoveryDialog.close(); appWindow.requestLeaveAll(function() { sharedProject.recoverProject(id) }) } }
-                        SubButton { text: qsTr("放弃此恢复记录"); onClicked: { sharedProject.discardRecovery(modelData.id); recoveryDialog.projects = sharedProject.recoverableProjects() } }
+                        SubButton { text: qsTr("放弃此恢复记录"); onClicked: { discardRecoveryDialog.recordId = modelData.id; discardRecoveryDialog.open() } }
                     }
                 }
             }
         }
     }
-    Dialog {
+    SubDialog {
+        id: discardRecoveryDialog
+        property string recordId
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(420, appWindow.width - 32)
+        title: qsTr("永久放弃这份恢复草稿？")
+        standardButtons: Dialog.Discard | Dialog.Cancel
+        onDiscarded: {
+            recoveryDialog.failure = sharedProject.discardRecovery(recordId) ? "" : qsTr("无法放弃该草稿。它可能仍在使用中。")
+            recoveryDialog.projects = sharedProject.recoverableProjects()
+        }
+    }
+    SubDialog {
         id: unsavedDialog
         objectName: "roughCutUnsavedDialog"
         property string workspace: "roughcut"
+        property bool combined: false
+        property string dirtyNames
         anchors.centerIn: parent
         modal: true
+        width: Math.min(440, appWindow.width - 32)
         title: qsTr("未保存的更改")
         standardButtons: Dialog.Save | Dialog.Discard | Dialog.Cancel
-        Label { text: unsavedDialog.workspace === "voice" ? qsTr("当前配音文稿有未保存的更改。") : unsavedDialog.workspace === "roughcut" ? qsTr("当前粗剪工程有未保存的更改。") : qsTr("当前字幕工程有未保存的更改。"); color: Theme.text }
+        Label { text: qsTr("未保存的工作区：%1").arg(unsavedDialog.dirtyNames); color: Theme.text; wrapMode: Text.Wrap }
         onAccepted: {
             if (!pendingLeave) return
             pendingLeave.waiting = true
@@ -290,7 +362,7 @@ ApplicationWindow {
         }
         onDiscarded: {
             if (!pendingLeave) return
-            ++pendingLeave.step
+            pendingLeave.step = combined ? pendingLeave.workspaces.length : pendingLeave.step + 1
             // Qt 在 discarded 回调返回后才关闭旧弹窗，下一次确认必须延后。
             Qt.callLater(appWindow.advanceLeave)
         }
@@ -301,12 +373,35 @@ ApplicationWindow {
         objectName: "saveProjectDialog"
         title: qsTr("保存工程")
         fileMode: FileDialog.SaveFile
+        options: defaultSuffix === "subcue-project" ? FileDialog.DontConfirmOverwrite : 0
         parentWindow: appWindow
         onAccepted: {
+            if (sharedProject && sharedProject.active && /\.subcue-project$/i.test(String(selectedFile))) {
+                const version = sharedProject.overwriteVersion(selectedFile)
+                if (version !== "") {
+                    overwriteProjectDialog.destination = selectedFile
+                    overwriteProjectDialog.version = version
+                    overwriteProjectDialog.open()
+                    return
+                }
+            }
             const success = sharedProject && sharedProject.active
                 ? sharedProject.saveProject(selectedFile) : appWindow.controllerFor(fileWorkspace).saveProject(selectedFile)
             if (!success) appWindow.cancelLeave()
         }
+        onRejected: appWindow.cancelLeave()
+    }
+    SubDialog {
+        id: overwriteProjectDialog
+        property url destination
+        property string version
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(540, appWindow.width - 32)
+        title: qsTr("覆盖已有工程？")
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        Label { text: editor.localPath(overwriteProjectDialog.destination); color: Theme.text; textFormat: Text.PlainText; wrapMode: Text.Wrap; width: Math.min(500, appWindow.width - 64) }
+        onAccepted: if (!sharedProject.saveConfirmedCopy(destination, version)) appWindow.cancelLeave()
         onRejected: appWindow.cancelLeave()
     }
     FileDialog {
@@ -316,12 +411,12 @@ ApplicationWindow {
         onAccepted: {
             const file = selectedFile
             const workspace = fileWorkspace
-            if (sharedProject && (sharedProject.active || file.toString().toLowerCase().endsWith(".subcue-project")))
-                appWindow.requestLeaveAll(function() { appWindow.controllerFor(workspace).openProject(file) })
+            if (sharedProject)
+                appWindow.requestLeaveAll(function() { sharedProject.openProject(file, workspace) })
             else appWindow.beginLeave([workspace], function() { appWindow.controllerFor(workspace).openProject(file) })
         }
     }
-    Dialog {
+    SubDialog {
         id: backupDialog
         anchors.centerIn: parent; modal: true; title: qsTr("备份工程")
         standardButtons: Dialog.Ok | Dialog.Cancel
@@ -347,16 +442,7 @@ ApplicationWindow {
         defaultSuffix: "subcue-project"; nameFilters: [qsTr("SubCue 统一工程 (*.subcue-project)")]; parentWindow: appWindow
         onAccepted: { const target = selectedFile; appWindow.requestLeaveAll(function() { sharedProject.restoreProject(restoreSource, target) }) }
     }
-    FileDialog {
-        id: convertTargetDialog; title: qsTr("转换为统一工程副本，保留原工程"); fileMode: FileDialog.SaveFile
-        defaultSuffix: "subcue-project"; nameFilters: [qsTr("SubCue 统一工程 (*.subcue-project)")]; parentWindow: appWindow
-        onAccepted: {
-            const target = selectedFile
-            const source = controllerFor(conversionWorkspace).projectPath
-            appWindow.requestLeaveAll(function() { sharedProject.convertProject(source, conversionWorkspace, target) })
-        }
-    }
-    Dialog {
+    SubDialog {
         id: resultDialog
         objectName: "operationResultDialog"
         property string path: ""
@@ -380,7 +466,7 @@ ApplicationWindow {
             } }
         }
     }
-    Dialog {
+    SubDialog {
         id: shortcutsDialog
         anchors.centerIn: parent
         modal: true
@@ -393,7 +479,7 @@ ApplicationWindow {
                 width: shortcutsDialog.availableWidth
                 spacing: 8
                 Repeater {
-                    model: appWindow.fileActions.concat(appWindow.activeWorkspace().commandActions)
+                    model: appWindow.fileActions.concat(currentWorkspace ? currentWorkspace.commandActions : [])
                     delegate: RowLayout {
                         required property var modelData
                         width: parent.width
@@ -401,51 +487,72 @@ ApplicationWindow {
                         Label { text: modelData.keySequence; color: Theme.secondaryText; font.family: "Consolas" }
                     }
                 }
-                Label { text: qsTr("检查区：Enter 应用 · Shift+Enter 换行 · Esc 撤回草稿"); color: Theme.secondaryText; wrapMode: Text.Wrap; width: parent.width }
+                Label {
+                    text: quickActive ? qsTr("Ctrl+Enter 生成 · 文稿框外按空格试听")
+                        : appRouter.workspace === "voice" ? qsTr("Enter 应用 · Shift+Enter 换行 · Esc 撤回草稿") : ""
+                    visible: text !== ""
+                    color: Theme.secondaryText
+                    wrapMode: Text.Wrap
+                    width: parent.width
+                }
             }
         }
     }
 
-    readonly property bool fileCommandsEnabled: !editor.busy && !roughCut.busy
-        && !modalEditing && !activeWorkspace().modalEditing
+    readonly property var currentWorkspace: appRouter.workspace === "voice" ? (voiceLoader.item ? voiceLoader.item.currentView : null)
+        : appRouter.workspace === "roughcut" ? roughWorkspace : subtitleWorkspace
+    readonly property bool quickActive: !!quickPanel && currentWorkspace === quickPanel
+    readonly property bool workspaceCommandsEnabled: !!currentWorkspace && !modalEditing && !currentWorkspace.modalEditing
+    readonly property bool fileCommandsEnabled: !editor.busy && !roughCut.busy && workspaceCommandsEnabled
     function switchWorkspace(workspace) {
-        if (!commitAllDrafts()) return
-        activeWorkspace().captureSession()
-        appRouter.switchTo(workspace)
+        if (!commitAllDrafts()) return false
+        if (workspace === appRouter.workspace) return appRouter.switchTo(workspace)
+        if (currentWorkspace) currentWorkspace.captureSession()
+        return appRouter.switchTo(workspace)
     }
     readonly property var fileActions: [newAction, openAction, importAction, scriptAction, saveAction, saveAsAction, exportAction, subtitleAction, roughAction, voiceAction, settingsAction, helpAction, nextFocusAction, previousFocusAction]
-    Action { id: importAction; text: qsTr("导入素材…"); property string keySequence: "Ctrl+I"; enabled: !editor.busy && !roughCut.busy; onTriggered: activeWorkspace().openMediaDialog() }
-    Shortcut { sequence: importAction.keySequence; enabled: importAction.enabled && ((fileCommandsEnabled) && !modalEditing && !activeWorkspace().modalEditing); onActivated: importAction.trigger() }
-    function activeWorkspace() { return appRouter.workspace === "voice" ? voiceWorkspace : appRouter.workspace === "roughcut" ? roughWorkspace : subtitleWorkspace }
+    Action { id: importAction; text: qsTr("导入素材…"); property string keySequence: "Ctrl+I"; enabled: !!currentWorkspace && !editor.busy && !roughCut.busy; onTriggered: currentWorkspace.openMediaDialog() }
+    Shortcut { sequence: importAction.keySequence; enabled: importAction.enabled && fileCommandsEnabled; onActivated: importAction.trigger() }
     Action { id: newAction; text: qsTr("新建工程"); property string keySequence: "Ctrl+N"; enabled: !editor.busy && !roughCut.busy && !storageBusy; onTriggered: {
         if (sharedProject) appWindow.requestLeaveAll(function() { sharedProject.newProject() })
         else appWindow.beginLeave([appRouter.workspace], function() { appWindow.controllerFor(appRouter.workspace).newProject() })
     } }
-    Shortcut { sequence: newAction.keySequence; enabled: newAction.enabled && ((fileCommandsEnabled) && !modalEditing && !activeWorkspace().modalEditing); onActivated: newAction.trigger() }
+    Shortcut { sequence: newAction.keySequence; enabled: newAction.enabled && fileCommandsEnabled; onActivated: newAction.trigger() }
     Action { id: openAction; text: qsTr("打开工程…"); property string keySequence: "Ctrl+O"; enabled: !editor.busy && !roughCut.busy && !storageBusy; onTriggered: appWindow.requestOpen(appRouter.workspace) }
-    Shortcut { sequence: openAction.keySequence; enabled: openAction.enabled && ((fileCommandsEnabled) && !modalEditing && !activeWorkspace().modalEditing); onActivated: openAction.trigger() }
-    Action { id: saveAction; text: qsTr("保存工程"); property string keySequence: "Ctrl+S"; enabled: !editor.busy && !roughCut.busy && !storageBusy; onTriggered: appWindow.requestSave(appRouter.workspace, false) }
-    Shortcut { sequence: saveAction.keySequence; enabled: saveAction.enabled && ((fileCommandsEnabled) && !modalEditing && !activeWorkspace().modalEditing); onActivated: saveAction.trigger() }
+    Shortcut { sequence: openAction.keySequence; enabled: openAction.enabled && fileCommandsEnabled; onActivated: openAction.trigger() }
+    Action {
+        id: saveAction
+        text: quickActive ? qsTr("保存快配草稿") : qsTr("保存工程")
+        property string keySequence: "Ctrl+S"
+        enabled: !storageBusy && (quickActive
+            || (sharedProject && sharedProject.active && sharedProject.path !== "" && !sharedProject.savePending)
+            || (!editor.busy && !roughCut.busy))
+        onTriggered: {
+            if (quickActive) quickPanel.saveDraft()
+            else appWindow.requestSave(appRouter.workspace, false)
+        }
+    }
+    Shortcut { sequence: saveAction.keySequence; enabled: saveAction.enabled && workspaceCommandsEnabled; onActivated: saveAction.trigger() }
     Action { id: saveAsAction; text: qsTr("另存为…"); property string keySequence: "Ctrl+Shift+S"; enabled: !editor.busy && !roughCut.busy && !storageBusy; onTriggered: appWindow.requestSave(appRouter.workspace, true) }
-    Shortcut { sequence: saveAsAction.keySequence; enabled: saveAsAction.enabled && ((fileCommandsEnabled) && !modalEditing && !activeWorkspace().modalEditing); onActivated: saveAsAction.trigger() }
-    Action { id: scriptAction; text: qsTr("导入文稿…"); property string keySequence: "Ctrl+Shift+I"; enabled: !editor.busy && !roughCut.busy; onTriggered: activeWorkspace().openScriptDialog() }
-    Shortcut { sequence: scriptAction.keySequence; enabled: scriptAction.enabled && ((fileCommandsEnabled && !activeWorkspace().textEditing) && !modalEditing && !activeWorkspace().modalEditing); onActivated: scriptAction.trigger() }
-    Action { id: exportAction; text: qsTr("导出…"); property string keySequence: "Ctrl+E"; enabled: !editor.busy && !roughCut.busy; onTriggered: activeWorkspace().requestExport() }
-    Shortcut { sequence: exportAction.keySequence; enabled: exportAction.enabled && ((fileCommandsEnabled && !activeWorkspace().textEditing) && !modalEditing && !activeWorkspace().modalEditing); onActivated: exportAction.trigger() }
+    Shortcut { sequence: saveAsAction.keySequence; enabled: saveAsAction.enabled && fileCommandsEnabled; onActivated: saveAsAction.trigger() }
+    Action { id: scriptAction; text: qsTr("导入文稿…"); property string keySequence: "Ctrl+Shift+I"; enabled: !!currentWorkspace && !editor.busy && !roughCut.busy; onTriggered: currentWorkspace.openScriptDialog() }
+    Shortcut { sequence: scriptAction.keySequence; enabled: scriptAction.enabled && fileCommandsEnabled && !currentWorkspace.textEditing; onActivated: scriptAction.trigger() }
+    Action { id: exportAction; text: qsTr("导出…"); property string keySequence: "Ctrl+E"; enabled: !!currentWorkspace && !editor.busy && !roughCut.busy; onTriggered: currentWorkspace.requestExport() }
+    Shortcut { sequence: exportAction.keySequence; enabled: exportAction.enabled && fileCommandsEnabled && !currentWorkspace.textEditing; onActivated: exportAction.trigger() }
     Action { id: subtitleAction; text: qsTr("切换字幕工作区"); property string keySequence: "Ctrl+1"; enabled: appRouter.canSwitch; onTriggered: appWindow.switchWorkspace("subtitle") }
-    Shortcut { sequence: subtitleAction.keySequence; enabled: subtitleAction.enabled && (appRouter.canSwitch && !modalEditing && !activeWorkspace().modalEditing); onActivated: subtitleAction.trigger() }
+    Shortcut { sequence: subtitleAction.keySequence; enabled: subtitleAction.enabled && (appRouter.canSwitch && workspaceCommandsEnabled); onActivated: subtitleAction.trigger() }
     Action { id: roughAction; text: qsTr("切换粗剪工作区"); property string keySequence: "Ctrl+2"; enabled: appRouter.canSwitch; onTriggered: appWindow.switchWorkspace("roughcut") }
-    Shortcut { sequence: roughAction.keySequence; enabled: roughAction.enabled && (appRouter.canSwitch && !modalEditing && !activeWorkspace().modalEditing); onActivated: roughAction.trigger() }
+    Shortcut { sequence: roughAction.keySequence; enabled: roughAction.enabled && (appRouter.canSwitch && workspaceCommandsEnabled); onActivated: roughAction.trigger() }
     Action { id: voiceAction; text: qsTr("切换配音工作区"); property string keySequence: "Ctrl+3"; enabled: voiceController && appRouter.canSwitch; onTriggered: appWindow.switchWorkspace("voice") }
-    Shortcut { sequence: voiceAction.keySequence; enabled: voiceAction.enabled && !modalEditing && !activeWorkspace().modalEditing; onActivated: voiceAction.trigger() }
+    Shortcut { sequence: voiceAction.keySequence; enabled: voiceAction.enabled && workspaceCommandsEnabled; onActivated: voiceAction.trigger() }
     Action { id: settingsAction; text: qsTr("设置…"); property string keySequence: "Ctrl+,"; onTriggered: appWindow.openSettings() }
-    Shortcut { sequence: settingsAction.keySequence; enabled: !modalEditing && !activeWorkspace().modalEditing; onActivated: settingsAction.trigger() }
+    Shortcut { sequence: settingsAction.keySequence; enabled: workspaceCommandsEnabled; onActivated: settingsAction.trigger() }
     Action { id: helpAction; text: qsTr("快捷键帮助"); property string keySequence: "F1"; enabled: true; onTriggered: shortcutsDialog.open() }
-    Shortcut { sequence: helpAction.keySequence; enabled: helpAction.enabled && ((!modalEditing && !activeWorkspace().modalEditing) && !modalEditing && !activeWorkspace().modalEditing); onActivated: helpAction.trigger() }
-    Action { id: nextFocusAction; text: qsTr("下一编辑区域"); property string keySequence: "F6"; enabled: true; onTriggered: activeWorkspace().cycleFocus(1) }
-    Shortcut { sequence: nextFocusAction.keySequence; enabled: nextFocusAction.enabled && ((!modalEditing && !activeWorkspace().modalEditing) && !modalEditing && !activeWorkspace().modalEditing); onActivated: nextFocusAction.trigger() }
-    Action { id: previousFocusAction; text: qsTr("上一编辑区域"); property string keySequence: "Shift+F6"; enabled: true; onTriggered: activeWorkspace().cycleFocus(-1) }
-    Shortcut { sequence: previousFocusAction.keySequence; enabled: previousFocusAction.enabled && ((!modalEditing && !activeWorkspace().modalEditing) && !modalEditing && !activeWorkspace().modalEditing); onActivated: previousFocusAction.trigger() }
+    Shortcut { sequence: helpAction.keySequence; enabled: helpAction.enabled && workspaceCommandsEnabled; onActivated: helpAction.trigger() }
+    Action { id: nextFocusAction; text: qsTr("下一编辑区域"); property string keySequence: "F6"; enabled: !!currentWorkspace; onTriggered: currentWorkspace.cycleFocus(1) }
+    Shortcut { sequence: nextFocusAction.keySequence; enabled: nextFocusAction.enabled && workspaceCommandsEnabled; onActivated: nextFocusAction.trigger() }
+    Action { id: previousFocusAction; text: qsTr("上一编辑区域"); property string keySequence: "Shift+F6"; enabled: !!currentWorkspace; onTriggered: currentWorkspace.cycleFocus(-1) }
+    Shortcut { sequence: previousFocusAction.keySequence; enabled: previousFocusAction.enabled && workspaceCommandsEnabled; onActivated: previousFocusAction.trigger() }
 
     Rectangle {
         id: workspaceBar
@@ -467,24 +574,21 @@ ApplicationWindow {
                 onClicked: projectMenu.popup(this, 0, height)
                 SubMenu {
                     id: projectMenu
-                    MenuItem { text: qsTr("配音任务记录…"); enabled: ttsController && sharedProject && sharedProject.unified && !storageBusy; onTriggered: ttsTasksDialog.open() }
-                    MenuItem { text: qsTr("声音库与自由配音"); enabled: voicesController !== null; onTriggered: voiceWorkspace.openFreeStudio() }
-                    MenuItem { text: qsTr("备份已保存的统一工程…"); enabled: sharedProject && sharedProject.unified && sharedProject.path !== "" && !storageBusy; onTriggered: backupDialog.open() }
-                    MenuItem { text: qsTr("恢复工程备份…"); enabled: !storageBusy; onTriggered: restoreSourceDialog.open() }
-                    MenuItem { text: qsTr("恢复未保存的草稿…"); enabled: !storageBusy; onTriggered: { recoveryDialog.projects = sharedProject.recoverableProjects(); recoveryDialog.open() } }
-                    MenuItem {
+                    SubMenu.Entry { text: qsTr("配音任务记录…"); enabled: ttsController && sharedProject && sharedProject.unified && !storageBusy; onTriggered: ttsTasksDialog.open() }
+                    SubMenu.Entry { text: qsTr("管理声音包…"); enabled: !!currentWorkspace && voicesController !== null; onTriggered: { if (appWindow.switchWorkspace("voice")) voiceLoader.item.openPackages() } }
+                    SubMenu.Entry { text: qsTr("备份已保存的统一工程…"); enabled: sharedProject && sharedProject.unified && sharedProject.path !== "" && !storageBusy; onTriggered: backupDialog.open() }
+                    SubMenu.Entry { text: qsTr("恢复工程备份…"); enabled: !storageBusy; onTriggered: restoreSourceDialog.open() }
+                    SubMenu.Entry { text: qsTr("恢复未保存的草稿…"); enabled: !storageBusy; onTriggered: { recoveryDialog.projects = sharedProject.recoverableProjects(); recoveryDialog.open() } }
+                    SubMenu.Entry {
                         text: qsTr("转换当前旧工程为统一副本…")
                         enabled: sharedProject && sharedProject.active && !sharedProject.unified && !storageBusy
                         onTriggered: {
-                            conversionWorkspace = sharedProject.legacyModule
-                            if (controllerFor(conversionWorkspace).modified) {
-                                appWindow.showResult(false, controllerFor(conversionWorkspace).projectPath, qsTr("请先保存当前工程，再转换为统一副本。"), function() { appWindow.requestSave(conversionWorkspace, false) })
-                            } else convertTargetDialog.open()
+                            appWindow.requestSaveWithFormat(appRouter.workspace, true, true)
                         }
                     }
                 }
             }
-            Label { text: sharedProject && sharedProject.unified ? (sharedProject.path === "" ? qsTr("未命名工程") : sharedProject.path.replace(/\\/g, "/").split("/").pop()) : qsTr("旧格式工程"); visible: sharedProject !== null; color: Theme.secondaryText }
+            Label { text: appWindow.projectCaption; visible: text !== ""; color: Theme.secondaryText }
             Label { text: sharedProject ? sharedProject.statusText : ""; visible: text !== ""; color: Theme.secondaryText; elide: Text.ElideRight; Layout.fillWidth: true; Layout.maximumWidth: 380; Layout.minimumWidth: 0 }
             SubButton { text: qsTr("取消"); visible: storageBusy; onClicked: sharedProject.cancel() }
             SubButton { text: qsTr("取消等待保存"); visible: sharedProject && sharedProject.savePending; onClicked: sharedProject.cancelPendingSave() }
@@ -498,7 +602,7 @@ ApplicationWindow {
                     objectName: "gpuQueueMenu"
                     Repeater {
                         model: inferenceQueue ? inferenceQueue.tasks : []
-                        delegate: MenuItem {
+                        delegate: SubMenu.Entry {
                             required property var modelData
                             text: modelData.title + (modelData.state === "running" ? qsTr(" · 执行中") : qsTr(" · 排队 %1").arg(modelData.position))
                             enabled: false
@@ -527,13 +631,17 @@ ApplicationWindow {
                 }
             }
             MenuButton { objectName: "globalSettingsButton"; text: qsTr("设置"); onClicked: appWindow.openSettings(); ToolTip.visible: hovered; ToolTip.text: qsTr("设置 · Ctrl+,") }
-            BusyIndicator {
-                running: editor.busy || roughCut.busy || storageBusy
-                visible: running
-                implicitWidth: 24; implicitHeight: 24
-                palette.dark: Theme.accent
+            SubBusyIndicator {
+                running: Theme.animationsEnabled && (editor.busy || roughCut.busy || storageBusy || (ttsController && ttsController.busy) || (!!quickPanel && quickPanel.generating))
+                accent: true
             }
         }
+    }
+
+    component WorkspaceLoader: Loader {
+        asynchronous: appWindow.deferInitialWorkspace && !appWindow.initialWorkspaceLoaded
+        visible: status === Loader.Ready
+        onStatusChanged: if (status === Loader.Error && !appWindow.initialWorkspaceLoaded) Qt.exit(1)
     }
 
     StackLayout {
@@ -542,15 +650,36 @@ ApplicationWindow {
         anchors.top: workspaceBar.bottom
         anchors.bottom: parent.bottom
         currentIndex: appRouter.workspace === "voice" ? 2 : appRouter.workspace === "roughcut" ? 1 : 0
-        SubtitleWorkspace { id: subtitleWorkspace; externalModalEditing: appWindow.modalEditing }
-        RoughCutWorkspace { id: roughWorkspace; externalModalEditing: appWindow.modalEditing }
-        VoiceWorkspace {
-            id: voiceWorkspace
-            externalModalEditing: appWindow.modalEditing
-            onRequestVoiceLibrary: voiceWorkspace.openFreeStudio()
-            onRequestCloudLibrary: voiceLibraryDialog.openCloud()
-            onRequestVoiceCreation: voiceCreationDialog.openCreate()
-            onRequestVoiceVersion: function(packageId) { voiceCreationDialog.openVersion(packageId) }
+        WorkspaceLoader {
+            id: subtitleLoader
+            active: appRouter.workspace === "subtitle"
+            source: Qt.resolvedUrl("SubtitleWorkspace.qml")
+            onLoaded: {
+                active = true
+                item.externalModalEditing = Qt.binding(() => appWindow.modalEditing)
+                appWindow.initialWorkspaceLoaded = true
+                if (sharedProject) item.restoreRecoveryFields(sharedProject.recoveryDrafts.subtitle)
+            }
+        }
+        WorkspaceLoader {
+            id: roughLoader
+            active: appRouter.workspace === "roughcut"
+            source: Qt.resolvedUrl("RoughCutWorkspace.qml")
+            onLoaded: {
+                active = true
+                item.externalModalEditing = Qt.binding(() => appWindow.modalEditing)
+                appWindow.initialWorkspaceLoaded = true
+            }
+        }
+        WorkspaceLoader {
+            id: voiceLoader
+            active: appRouter.workspace === "voice"
+            onLoaded: {
+                active = true
+                appWindow.initialWorkspaceLoaded = true
+                if (sharedProject) item.projectView.restoreRecoveryFields(sharedProject.recoveryDrafts.voice)
+            }
+            source: Qt.resolvedUrl("VoiceWorkspaces.qml")
         }
     }
 }

@@ -62,6 +62,8 @@ class RoughCutController final : public QObject {
     Q_PROPERTY(bool analysisStale READ analysisStale NOTIFY scriptChanged)
     Q_PROPERTY(QString xmlExportReason READ xmlExportReason NOTIFY mediaChanged)
     Q_PROPERTY(QString sequenceFrameRate READ sequenceFrameRate NOTIFY projectChanged)
+    Q_PROPERTY(QString sequenceFrameRateChoice READ sequenceFrameRateChoice NOTIFY projectChanged)
+    Q_PROPERTY(QStringList sequenceFrameRateChoices READ sequenceFrameRateChoices NOTIFY projectChanged)
     Q_PROPERTY(QVariantMap sessionState READ sessionState NOTIFY projectChanged)
 
 public:
@@ -106,6 +108,8 @@ public:
         return video.frameRateDenominator > 0 ? double(video.frameRateNumerator) / video.frameRateDenominator : 0;
     }
     [[nodiscard]] QString sequenceFrameRate() const;
+    [[nodiscard]] QString sequenceFrameRateChoice() const;
+    [[nodiscard]] QStringList sequenceFrameRateChoices() const;
     [[nodiscard]] QVariantMap sessionState() const { return projectData_.state.value(QStringLiteral("session")).toObject().toVariantMap(); }
     Q_INVOKABLE void setSessionState(const QVariantMap &state) { projectData_.state.insert(QStringLiteral("session"), QJsonObject::fromVariantMap(state)); }
     [[nodiscard]] int sampleRate() const noexcept { return sampleRate_; }
@@ -147,6 +151,8 @@ public:
     Q_INVOKABLE void setContinuousAudition(bool enabled);
     Q_INVOKABLE void stopTimeline();
     Q_INVOKABLE void setDecision(int row, const QString &decision);
+    Q_INVOKABLE void decidePending(const QString &decision);
+    Q_INVOKABLE bool resultOnTimeline(int row) const;
     Q_INVOKABLE void restoreAutoDecision(int row);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
@@ -184,6 +190,7 @@ private:
         std::optional<RoughCutDecision> after;
         QVector<RoughCutSegmentDecision> beforeBase;
         QVector<RoughCutSegmentDecision> afterBase;
+        std::optional<QPair<QVector<RoughCutAuxiliaryResult>, QVector<RoughCutAuxiliaryResult>>> auxiliary;
     };
 
     void stopWorker();

@@ -18,9 +18,11 @@ class TtsTaskController;
 class VoiceStudioController final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QVariantMap sessionState READ sessionState NOTIFY changed)
+    Q_PROPERTY(QString cloudModelId READ cloudModelId NOTIFY changed)
     Q_PROPERTY(bool modified READ modified NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool modifying READ modifying NOTIFY changed)
+    Q_PROPERTY(bool checkingLocal READ checkingLocal NOTIFY changed)
     Q_PROPERTY(bool candidatesLoading READ candidatesLoading NOTIFY candidatesChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
@@ -35,7 +37,6 @@ class VoiceStudioController final : public QAbstractListModel {
     Q_PROPERTY(int candidateOffset READ candidateOffset NOTIFY candidatesChanged)
     Q_PROPERTY(QVariantMap qwenStatus READ qwenStatus NOTIFY changed)
     Q_PROPERTY(QVariantMap flashPreview READ flashPreview NOTIFY changed)
-    Q_PROPERTY(QVariantMap flashConnection READ flashConnection NOTIFY changed)
     Q_PROPERTY(QString defaultVoiceVersionId READ defaultVoiceVersionId NOTIFY changed)
     Q_PROPERTY(QAbstractItemModel *filteredModel READ filteredModel CONSTANT)
     Q_PROPERTY(QVariantMap generationPreview READ generationPreview NOTIFY generationPreviewChanged)
@@ -49,6 +50,7 @@ public:
     bool modified() const;
     bool busy() const { return busy_ || candidatesLoading_; }
     bool modifying() const { return busy_; }
+    bool checkingLocal() const { return !checkingLocalKey_.isEmpty(); }
     bool candidatesLoading() const { return candidatesLoading_; }
     bool canUndo() const { return undo_.canUndo(); }
     bool canRedo() const { return undo_.canRedo(); }
@@ -56,6 +58,12 @@ public:
     QString selectedId() const { return selectedId_; }
     QVariantMap sessionState() const { return document_.contains(QStringLiteral("session")) ? document_.value(QStringLiteral("session")).toObject().toVariantMap() : viewState_.toVariantMap(); }
     Q_INVOKABLE void persistSessionState(const QVariantMap &state);
+    QString cloudModelId() const { return document_.value(QStringLiteral("session")).toObject().value(QStringLiteral("cloudModelId")).toString(); }
+    Q_INVOKABLE bool chooseCloudModel(const QString &modelId);
+    Q_INVOKABLE bool chooseQuickEngine(const QString &engine);
+    Q_INVOKABLE bool chooseLocalEngine(const QString &engine, const QString &previousEngine = {});
+    Q_INVOKABLE double defaultSpeed(const QString &engine) const;
+    Q_INVOKABLE bool setDefaultSpeed(const QString &engine, double speed);
     Q_INVOKABLE void setSessionState(const QVariantMap &state);
     QVariantMap selected() const;
     QStringList selectedIds() const { return selectedIds_; }
@@ -69,7 +77,6 @@ public:
     int candidateOffset() const { return candidateOffset_; }
     QVariantMap qwenStatus() const { return qwenStatus_.toVariantMap(); }
     QVariantMap flashPreview() const { return flashPreview_.toVariantMap(); }
-    QVariantMap flashConnection() const { return flashConnection_.toVariantMap(); }
     QString defaultVoiceVersionId() const { return document_.value(QStringLiteral("defaultVoiceVersionId")).toString(); }
     QAbstractItemModel *filteredModel() const { return filter_; }
     QVariantMap generationPreview() const { return generationPreview_; }
@@ -79,6 +86,14 @@ public:
     Q_INVOKABLE int filteredIndex(const QString &id) const;
     Q_INVOKABLE QString adjacentFilteredId(int direction, bool pending = false) const;
     void setTasks(TtsTaskController *tasks);
+    void setAutoAdopt(bool enabled) { autoAdopt_ = enabled; }
+    Q_INVOKABLE QString draftText() const;
+    Q_INVOKABLE void setDraftText(const QString &text);
+    Q_INVOKABLE QVariantMap localPaths(const QString &engine) const;
+    Q_INVOKABLE void generateWhenReady(const QString &engine, const QString &python, const QString &directory, const QString &scope);
+    Q_INVOKABLE void restoreArchived(const QString &id);
+    Q_INVOKABLE void appendQuickDraft(VoiceStudioController *draft);
+    Q_INVOKABLE void clearQuickDraft();
     QJsonObject snapshot() const { return document_; }
     void reset(const QJsonObject &document);
     void restoreRecoveredDocument(const QJsonObject &document) { commit(document, QStringLiteral("已恢复配音草稿；中断任务不会自动重新发送。")); }
@@ -91,6 +106,7 @@ public:
     Q_INVOKABLE void previewMerge();
     Q_INVOKABLE void previewResegment(const QString &text);
     Q_INVOKABLE QString paragraphText() const;
+    Q_INVOKABLE QString segmentIdAt(int row) const { return data(index(row), Id).toString(); }
     Q_INVOKABLE int segmentIndex(const QString &id) const;
     Q_INVOKABLE void previewDelete();
     Q_INVOKABLE void previewJson(const QUrl &file, bool targeted);
@@ -127,11 +143,8 @@ public:
     Q_INVOKABLE void checkLocal(const QString &engine, const QString &python, const QString &directory);
     Q_INVOKABLE void generateLocal(const QString &engine, const QString &python, const QString &directory, const QString &scope, bool review = false);
     Q_INVOKABLE void prepareFlash(const QString &scope, double budget, bool regenerate = false);
-    Q_INVOKABLE void confirmFlash();
+    Q_INVOKABLE void confirmFlash(double budget = -1);
     Q_INVOKABLE void discardFlash() { flashPreview_ = {}; flashJobs_.clear(); emit changed(); }
-    Q_INVOKABLE bool saveFlashCredential(const QString &reference, const QString &key);
-    Q_INVOKABLE bool flashCredentialSaved(const QString &reference) const;
-    Q_INVOKABLE void testFlashConnection(const QString &workspace, const QString &reference, const QString &draftKey = {}, bool ignoreSaved = false);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void cancel() { cancel_ = true; }
@@ -139,12 +152,15 @@ public:
 signals:
     void documentReset();
     void changed();
+    void beforeQuickBatchMerge();
     void selectionChanged();
     void previewChanged();
     void candidatesChanged();
     void auditionRequested(const QString &path, const QString &sha256);
     void generationPreviewChanged();
+    void quickDraftAppended();
 private:
+    bool switchVoiceEngine(const QString &engine, const QString &modelId, const QString &previousEngine);
     QSortFilterProxyModel *filter_ = nullptr;
     void propose(const QJsonObject &document, const QVariantList &differences, const QString &message);
     bool commit(const QJsonObject &document, const QString &description);
@@ -162,6 +178,9 @@ private:
     QVariantList projectVoices_;
     QJsonObject generationStates_;
     QPointer<TtsTaskController> tasks_;
+    QString quickBatchId_;
+    QHash<QString, QJsonObject> quickBatchCandidates_;
+    QSet<QString> quickBatchChanged_;
     QString selectedId_;
     QStringList selectedIds_;
     QString status_;
@@ -175,10 +194,13 @@ private:
     quint64 epoch_ = 0;
     bool busy_ = false;
     int candidateOffset_ = 0;
+    bool autoAdopt_ = false;
+    QHash<QStringList, QJsonObject> localChecks_;
+    QString pendingLocalScope_;
+    QStringList checkingLocalKey_;
     QJsonObject qwenStatus_;
     QString qwenPython_, qwenDirectory_;
     QJsonObject flashPreview_, flashDocument_;
-    QJsonObject flashConnection_;
     QVector<TtsJob> flashJobs_;
     QVariantMap generationPreview_;
     std::function<void()> pendingGeneration_;

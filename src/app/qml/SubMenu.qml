@@ -26,7 +26,9 @@ Menu {
         border.width: 1
     }
 
-    delegate: MenuItem {
+    delegate: Entry {}
+
+    component Entry: MenuItem {
         id: menuItem
         implicitHeight: 28
         font.family: Theme.fontFamily
@@ -41,6 +43,7 @@ Menu {
             }
             Text {
                 text: menuItem.action ? (menuItem.action.keySequence || String(menuItem.action.shortcut || "")) : ""
+                visible: text !== ""
                 font.family: "Consolas"; font.pixelSize: 12
                 color: menuItem.enabled ? Theme.secondaryText : Theme.disabledText
             }

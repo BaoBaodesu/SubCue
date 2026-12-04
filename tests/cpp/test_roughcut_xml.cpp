@@ -151,6 +151,22 @@ void RoughCutXmlTests::videoUsesSourceRateAndLinkedSequenceBounds()
     request.frameRateNumerator = 30000;
     request.frameRateDenominator = 1001;
     QVERIFY(XmemlExporter::build(request).contains("<ntsc>TRUE</ntsc>"));
+
+    for (const int sourceRate : {90, 120}) {
+        request.mediaInfo.streams[0].frameRateNumerator = sourceRate;
+        for (const auto rate : {std::pair{24000, 1001}, std::pair{24, 1}, std::pair{30000, 1001},
+                 std::pair{30, 1}, std::pair{60000, 1001}, std::pair{60, 1}}) {
+            request.frameRateNumerator = rate.first;
+            request.frameRateDenominator = rate.second;
+            const auto highRateXml = XmemlExporter::build(request);
+            QVERIFY(!highRateXml.isEmpty());
+            QVERIFY(highRateXml.contains(QByteArrayLiteral("<timebase>") + QByteArray::number(sourceRate) + "</timebase>"));
+            QCOMPARE(highRateXml.count("<pproTicksIn>254016"), rate.second == 1 ? 2 : 0);
+        }
+    }
+    request.frameRateNumerator = 120;
+    request.frameRateDenominator = 1;
+    QVERIFY(XmemlExporter::build(request).isEmpty());
 }
 
 void RoughCutXmlTests::rejectsUnverifiedVideoAndCutBoundary()

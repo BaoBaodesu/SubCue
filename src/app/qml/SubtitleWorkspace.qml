@@ -17,12 +17,13 @@ Item {
         || exportNotice.visible || exportFolderDialog.visible || exportResultDialog.visible
         || preflightDialog.visible || omniSuggestionDialog.visible || activeSubtitlesDialog.visible
         || (settingsWindow && settingsWindow.visible) || fileMenu.visible || aiReviewMenu.visible
-        || cueEditDialog.visible || srtImportMode.visible || relinkDialog.visible || timedSubtitleDialog.visible || subtitlePlaybackRate.popup.visible
+        || cueEditDialog.visible || srtImportMode.visible || replaceMediaDialog.visible || relinkDialog.visible || timedSubtitleDialog.visible || subtitlePlaybackRate.popup.visible
     property bool draftActive: false
     property bool draftChanged: false
     property bool draftLoading: false
     property string draftId: ""
     property string draftError: ""
+    property bool showOverlapNotice: false
     property var inspectorCue: ({})
     property string originalText: ""
     property real originalStartUs: -1
@@ -30,10 +31,9 @@ Item {
     property bool switchingSelection: false
     property bool taskDetailsExpanded: false
     property var styleDraft: ({})
-    property bool styleExpanded: false
     function editStyle(key, value) { styleDraft = Object.assign({}, styleDraft, { [key]: value }) }
     function applyStyle() {
-        if (!editor.applySubtitleStyle(styleDraft)) { draftError = editor.statusText; styleExpanded = true; return false }
+        if (!editor.applySubtitleStyle(styleDraft)) { draftError = editor.statusText; stylePanel.open(); return false }
         styleDraft = ({}); return true
     }
     Connections {
@@ -46,7 +46,7 @@ Item {
                 cueTextEditor.forceActiveFocus(Qt.OtherFocusReason)
         }
     }
-    Dialog {
+    SubDialog {
         id: cueEditDialog; objectName: "cueEditDialog"
         anchors.centerIn: parent; modal: true
         title: window.draftId ? qsTr("编辑字幕") : qsTr("新建字幕")
@@ -106,7 +106,10 @@ Item {
                             Keys.onPressed: function(event) {
                                 if (event.key === Qt.Key_Escape && !inputMethodComposing) { window.discardDraft(); event.accepted = true }
                                 else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !inputMethodComposing && !(event.modifiers & Qt.ShiftModifier)) {
-                                    if (window.commitPendingCue() && (event.modifiers & Qt.ControlModifier)) editor.confirmCurrentCue()
+                                    if (window.commitPendingCue()) {
+                                        if (event.modifiers & Qt.ControlModifier) editor.confirmCurrentCue()
+                                        else cueEditDialog.close()
+                                    }
                                     event.accepted = true
                                 }
                             }
@@ -139,39 +142,53 @@ Item {
                     ToolTip.visible: reviewInfoHover.hovered; ToolTip.text: text
                     HoverHandler { id: reviewInfoHover }
                 }
-                SubButton { text: window.styleExpanded ? qsTr("工程字幕样式 ▴") : qsTr("工程字幕样式 ▾"); onClicked: window.styleExpanded = !window.styleExpanded }
-                GridLayout {
-                    visible: window.styleExpanded; Layout.fillWidth: true; columns: 2; columnSpacing: 6; rowSpacing: 4
-                    Label { text: qsTr("字体"); color: Theme.secondaryText }
-                    SubTextField { Layout.fillWidth: true; text: window.styleDraft.fontFamily !== undefined ? window.styleDraft.fontFamily : editor.subtitleFontFamily; onTextEdited: window.editStyle("fontFamily", text); onAccepted: window.applyStyle() }
-                    Label { text: qsTr("字号 / 底边距"); color: Theme.secondaryText }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        SubSpinBox { from: 12; to: 200; value: window.styleDraft.fontSize1080p !== undefined ? window.styleDraft.fontSize1080p : editor.subtitleFontSize; onValueModified: window.editStyle("fontSize1080p", value) }
-                        SubSpinBox { from: 0; to: 600; value: window.styleDraft.bottomMargin1080p !== undefined ? window.styleDraft.bottomMargin1080p : editor.subtitleBottomMargin; onValueModified: window.editStyle("bottomMargin1080p", value) }
-                    }
-                    Label { text: qsTr("底部对齐"); color: Theme.secondaryText }
-                    SubComboBox { Layout.fillWidth: true; model: [qsTr("左对齐"), qsTr("居中"), qsTr("右对齐")]; currentIndex: ["bottom-left", "bottom-center", "bottom-right"].indexOf(window.styleDraft.alignment || editor.subtitleAlignment); onActivated: window.editStyle("alignment", ["bottom-left", "bottom-center", "bottom-right"][currentIndex]) }
-                    Label { text: qsTr("文字 / 描边色"); color: Theme.secondaryText }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        SubTextField { Layout.fillWidth: true; text: window.styleDraft.fontColor !== undefined ? window.styleDraft.fontColor : editor.subtitleFontColor; onTextEdited: window.editStyle("fontColor", text); onAccepted: window.applyStyle() }
-                        SubTextField { Layout.fillWidth: true; text: window.styleDraft.outlineColor !== undefined ? window.styleDraft.outlineColor : editor.subtitleOutlineColor; onTextEdited: window.editStyle("outlineColor", text); onAccepted: window.applyStyle() }
-                    }
-                    RowLayout {
-                        Layout.columnSpan: 2; Layout.fillWidth: true
-                        SubButton { text: qsTr("应用工程样式"); enabled: Object.keys(window.styleDraft).length > 0; onClicked: window.applyStyle() }
-                        SubButton { text: qsTr("设为新工程默认值"); onClicked: if (window.applyStyle()) editor.saveSettings({defaultsOnly: true, fontFamily: editor.subtitleFontFamily, fontSize1080p: editor.subtitleFontSize, alignment: editor.subtitleAlignment, bottomMargin1080p: editor.subtitleBottomMargin, fontColor: editor.subtitleFontColor, outlineColor: editor.subtitleOutlineColor}) }
-                    }
-                }
+                SubButton { text: qsTr("工程字幕样式…"); onClicked: if (window.commitPendingCue()) { cueEditDialog.close(); stylePanel.open() } }
             }
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 4
-            SubButton { text: qsTr("应用并关闭"); enabled: window.draftChanged && !editor.busy; onClicked: if (window.commitPendingCue()) cueEditDialog.close() }
+            SubButton { text: window.draftChanged ? qsTr("应用并关闭") : qsTr("关闭"); enabled: !editor.busy; onClicked: if (window.commitPendingCue()) cueEditDialog.close() }
             SubButton { text: qsTr("取消"); enabled: !editor.busy; onClicked: window.discardDraft() }
             Item { Layout.fillWidth: true }
             SubButton { text: qsTr("确认并下一条"); shortcutHint: "Ctrl+Enter"; enabled: window.draftActive && !editor.busy; leftPadding: 6; rightPadding: 6; onClicked: window.runCommand(function() { editor.confirmCurrentCue() }) }
+        }
+    }
+    SubDialog {
+        id: stylePanel
+        title: qsTr("工程字幕样式")
+        modal: false
+        x: Math.max(0, window.width - width - 16)
+        y: 48
+        width: Math.min(380, window.width - 32)
+        standardButtons: Dialog.Close
+        contentItem: GridLayout {
+            columns: 2; columnSpacing: 6; rowSpacing: 4
+            Label { text: qsTr("字体"); color: Theme.secondaryText }
+            FontPicker {
+                Layout.fillWidth: true
+                text: window.styleDraft.fontFamily !== undefined ? window.styleDraft.fontFamily : editor.subtitleFontFamily
+                onTextChanged: if (stylePanel.visible && text !== (window.styleDraft.fontFamily || editor.subtitleFontFamily))
+                    window.editStyle("fontFamily", text)
+            }
+            Label { text: qsTr("字号 / 底边距"); color: Theme.secondaryText }
+            RowLayout {
+                Layout.fillWidth: true
+                SubSpinBox { from: 12; to: 200; value: window.styleDraft.fontSize1080p !== undefined ? window.styleDraft.fontSize1080p : editor.subtitleFontSize; onValueModified: window.editStyle("fontSize1080p", value) }
+                SubSpinBox { from: 0; to: 600; value: window.styleDraft.bottomMargin1080p !== undefined ? window.styleDraft.bottomMargin1080p : editor.subtitleBottomMargin; onValueModified: window.editStyle("bottomMargin1080p", value) }
+            }
+            Label { text: qsTr("底部对齐"); color: Theme.secondaryText }
+            SubComboBox { Layout.fillWidth: true; model: [qsTr("左对齐"), qsTr("居中"), qsTr("右对齐")]; currentIndex: ["bottom-left", "bottom-center", "bottom-right"].indexOf(window.styleDraft.alignment || editor.subtitleAlignment); onActivated: window.editStyle("alignment", ["bottom-left", "bottom-center", "bottom-right"][currentIndex]) }
+            Label { text: qsTr("文字 / 描边色"); color: Theme.secondaryText }
+            RowLayout {
+                Layout.fillWidth: true
+                SubTextField { Layout.fillWidth: true; text: window.styleDraft.fontColor !== undefined ? window.styleDraft.fontColor : editor.subtitleFontColor; onTextEdited: window.editStyle("fontColor", text); onAccepted: window.applyStyle() }
+                SubTextField { Layout.fillWidth: true; text: window.styleDraft.outlineColor !== undefined ? window.styleDraft.outlineColor : editor.subtitleOutlineColor; onTextEdited: window.editStyle("outlineColor", text); onAccepted: window.applyStyle() }
+            }
+            RowLayout {
+                Layout.columnSpan: 2; Layout.fillWidth: true
+                SubButton { text: qsTr("应用工程样式"); enabled: Object.keys(window.styleDraft).length > 0; onClicked: window.applyStyle() }
+                SubButton { text: qsTr("设为新工程默认值"); onClicked: if (window.applyStyle()) editor.saveSettings({defaultsOnly: true, fontFamily: editor.subtitleFontFamily, fontSize1080p: editor.subtitleFontSize, alignment: editor.subtitleAlignment, bottomMargin1080p: editor.subtitleBottomMargin, fontColor: editor.subtitleFontColor, outlineColor: editor.subtitleOutlineColor}) }
+            }
         }
     }
     Action { id: alignmentAction; text: qsTr("自动打轴"); enabled: !editor.busy; onTriggered: window.runCommand(function() { editor.startAlignment() }) }
@@ -298,6 +315,7 @@ Item {
     Component.onCompleted: {
         editor.setPreviewItem(preview)
         editor.setTimelineItem(timelineScene)
+        if (Object.keys(editor.sessionState).length) Qt.callLater(window.restoreLayout)
         auxiliaryCollapsed = editor.sessionState.auxiliaryCollapsed || false
         sourceTabs.currentIndex = editor.sessionState.sourceTab || 0
         editor.filteredSubtitleModel.statusFilter = editor.sessionState.subtitleFilter || "ALL"
@@ -339,6 +357,7 @@ Item {
     function requestExport() {
         if (!commitPendingCue()) return
         if (editor.overlapCount > 0) {
+            showOverlapNotice = true
             editor.filteredSubtitleModel.statusFilter = "OVERLAP"
             editor.navigateOverlap(1)
             draftError = qsTr("请先处理全部重叠字幕，再导出。")
@@ -356,7 +375,7 @@ Item {
         exportDirectory.text = editor.setting("outputDirectory") || ""
         exportNotice.open()
     }
-    Dialog {
+    SubDialog {
         id: exportNotice
         property string text: ""
         anchors.centerIn: parent
@@ -395,7 +414,7 @@ Item {
                 SubButton { text: qsTr("浏览…"); onClicked: exportFolderDialog.open() }
             }
         }
-        footer: DialogButtonBox {
+        footer: SubDialog.Footer {
             implicitHeight: 48
             alignment: Qt.AlignRight
             background: Rectangle { color: Theme.panelRaised }
@@ -416,17 +435,25 @@ Item {
         title: qsTr("选择导出文件夹")
         onAccepted: exportDirectory.text = editor.localPath(selectedFolder)
     }
-    Dialog {
+    function openOmniSuggestion(id, originalText, metadata) {
+        if (!commitPendingCue()) return
+        omniSuggestionDialog.cueId = id
+        omniSuggestionDialog.originalText = originalText
+        omniSuggestionDialog.suggestedText = metadata.omniSuggestedText || ""
+        omniSuggestionDialog.reason = metadata.omniReason || ""
+        omniSuggestionDialog.confidence = metadata.omniConfidence || 0
+        omniSuggestionDialog.open()
+    }
+    SubDialog {
         id: omniSuggestionDialog
-        property int row: -1
-        property var inspectorCue: ({})
-    property string originalText: ""
+        property string cueId
+        property string originalText: ""
         property string suggestedText: ""
         property string reason: ""
         property real confidence: 0
         anchors.centerIn: parent
         modal: true
-        title: qsTr("字幕 AI Review")
+        title: qsTr("字幕 AI 建议")
         standardButtons: Dialog.NoButton
         width: 460
         contentItem: ColumnLayout {
@@ -441,12 +468,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                SubButton { text: qsTr("忽略"); onClicked: { editor.ignoreOmniSubtitleSuggestion(omniSuggestionDialog.row); omniSuggestionDialog.close() } }
-                PrimaryButton { text: qsTr("接受"); onClicked: { editor.acceptOmniSubtitleSuggestion(omniSuggestionDialog.row); omniSuggestionDialog.close() } }
+                SubButton { text: qsTr("忽略"); onClicked: { editor.ignoreOmniSubtitleSuggestion(editor.cueRowForId(omniSuggestionDialog.cueId)); omniSuggestionDialog.close() } }
+                PrimaryButton { text: qsTr("采纳"); onClicked: { editor.acceptOmniSubtitleSuggestion(editor.cueRowForId(omniSuggestionDialog.cueId)); omniSuggestionDialog.close() } }
             }
         }
     }
-    Dialog {
+    SubDialog {
         id: exportResultDialog; objectName: "subtitleExportResult"
         property string text: ""
         anchors.centerIn: parent
@@ -473,7 +500,7 @@ Item {
                 Layout.preferredWidth: exportResultDialog.availableWidth
             }
         }
-        footer: DialogButtonBox {
+        footer: SubDialog.Footer {
             implicitHeight: 48
             alignment: Qt.AlignRight
             background: Rectangle { color: Theme.panelRaised }
@@ -488,8 +515,9 @@ Item {
         target: editor
         function onAlignmentPreflightFailed(issues) {
             window.preflightIssues = issues
-            preflightDialog.open()
         }
+        function onBusyChanged() { if (editor.busy) window.preflightIssues = [] }
+        function onOverlapChanged() { if (editor.overlapCount === 0) window.showOverlapNotice = false }
         function onExportFinished(success, message, paths) {
             if (window.Window.window && typeof window.Window.window.showResult === "function") return
             exportResultDialog.title = success ? qsTr("导出成功") : qsTr("导出失败")
@@ -517,42 +545,68 @@ Item {
         parentWindow: window.Window.window
         fileMode: FileDialog.OpenFiles
         nameFilters: [qsTr("支持的素材 (*.wav *.mp3 *.m4a *.flac *.aac *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.mpg *.mpeg *.mts *.m2ts *.ts *.mxf *.ogg *.opus *.wma *.aif *.aiff *.txt *.srt *.docx)"), qsTr("所有文件 (*)")]
-        onAccepted: {
-            const files = Array.from(selectedFiles)
-            if (!editor.validateImportFiles(files)) return
-            if (files.length === 1 && String(files[0]).toLowerCase().endsWith(".srt")) { srtImportMode.file = files[0]; srtImportMode.open() }
-            else window.requestSubtitleLeave(function() { editor.importFiles(files) }, files)
-        }
+        onAccepted: window.importSelectedUrls(Array.from(selectedFiles))
     }
     FileDialog {
         id: scriptDialog
         title: qsTr("导入字幕文稿")
         parentWindow: window.Window.window
         nameFilters: [qsTr("字幕文稿 (*.txt *.srt *.docx)"), qsTr("所有文件 (*)")]
-        onAccepted: {
-            if (!editor.validateImportFiles([selectedFile])) return
-            if (String(selectedFile).toLowerCase().endsWith(".srt")) { srtImportMode.file = selectedFile; srtImportMode.open() }
-            else { const file = selectedFile; window.requestSubtitleLeave(function() { editor.importScript(file) }, [file]) }
+        onAccepted: window.importSelectedUrls([selectedFile])
+    }
+    function importSelectedUrls(files) { editor.prepareImportFiles(files) }
+    function continuePreparedImport(files) {
+        if (!window.visible) return
+        if (files.some(file => /\.srt$/i.test(String(file)))) {
+            srtImportMode.files = files
+            srtImportMode.open()
+        } else {
+            finishImport(files, false)
         }
     }
-    Dialog {
-        id: srtImportMode; property url file
+    function finishImport(files, timed) {
+        if (timed && !editor.validateTimedSubtitleImport(files)) return
+        requestSubtitleLeave(function() { editor.importFiles(files, timed) }, files, timed)
+    }
+    SubDialog {
+        id: srtImportMode; property var files: []
         anchors.centerIn: parent; modal: true; width: Math.min(500, window.width - 32); title: qsTr("导入 SRT")
         contentItem: Label { text: qsTr("保留时间码可继续编辑原字幕；仅提取文字用于重新打轴。"); wrapMode: Text.Wrap; color: Theme.text }
-        footer: DialogButtonBox {
-            PrimaryButton { text: qsTr("保留时间码（默认）"); onClicked: { srtImportMode.close(); window.requestSubtitleLeave(function() { editor.importTimedSubtitles(srtImportMode.file) }, [srtImportMode.file], true) } }
-            SubButton { text: qsTr("仅提取文字"); onClicked: { srtImportMode.close(); window.requestSubtitleLeave(function() { editor.importScript(srtImportMode.file) }, [srtImportMode.file]) } }
+        footer: SubDialog.Footer {
+            PrimaryButton { text: qsTr("保留时间码（默认）"); onClicked: { srtImportMode.close(); window.finishImport(srtImportMode.files, true) } }
+            SubButton { text: qsTr("仅提取文字"); onClicked: { srtImportMode.close(); window.finishImport(srtImportMode.files, false) } }
             SubButton { text: qsTr("取消"); onClicked: srtImportMode.close() }
         }
+    }
+    SubDialog {
+        id: replaceMediaDialog
+        property var replaceAction
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(440, window.width - 32)
+        title: qsTr("更换媒体")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        Label { text: qsTr("更换媒体将替换当前时间轴上的 %1 条字幕。").arg(editor.subtitleModel.count); color: Theme.text }
+        onAccepted: {
+            const action = replaceAction
+            replaceAction = null
+            if (action) action()
+        }
+        onRejected: replaceAction = null
     }
     function requestSubtitleLeave(action, files, timed = false) {
         if (!window.commitPendingCue()) return
         const media = files.find(function(file) { return !/\.(txt|srt|docx)$/i.test(String(file)) })
         // 首次补充缺失素材不离开工程；只有实际覆盖已有内容时才检查未保存更改。
-        if ((timed && editor.subtitleModel.count > 0)
-            || (!timed && editor.scriptText.trim() !== "" && files.some(function(file) { return /\.(txt|srt|docx)$/i.test(String(file)) }))
-            || (media && editor.mediaPath !== "" && editor.subtitleModel.count > 0
-                && editor.localPath(media).replace(/\\/g, "/").toLowerCase() !== editor.mediaPath.replace(/\\/g, "/").toLowerCase())) {
+        const replaceMedia = media && editor.mediaPath !== "" && editor.subtitleModel.count > 0
+            && editor.localPath(media).replace(/\\/g, "/").toLowerCase() !== editor.mediaPath.replace(/\\/g, "/").toLowerCase()
+        if (replaceMedia && !editor.modified) {
+            replaceMediaDialog.replaceAction = action
+            replaceMediaDialog.open()
+            return
+        }
+        if (replaceMedia || (timed && editor.subtitleModel.count > 0)
+            || (!timed && editor.scriptText.trim() !== "" && files.some(function(file) { return /\.(txt|srt|docx)$/i.test(String(file)) }))) {
             const win = window.Window.window
             if (win && typeof win.requestSubtitleDestructiveAction === "function") {
                 win.requestSubtitleDestructiveAction(action)
@@ -566,6 +620,7 @@ Item {
 
     Connections {
         target: editor
+        function onImportFilesPrepared(urls) { window.continuePreparedImport(Array.from(urls)) }
         function onScriptTextChanged() { if (!editor.projectPath) sourceTabs.currentIndex = 1 }
         function onCueDraftRequested(id, text, startUs, endUs) {
             if (!window.commitPendingCue()) return
@@ -621,33 +676,33 @@ Item {
 
             MenuButton {
                 id: fileButton
-                text: qsTr("文件")
+                text: qsTr("文件 ▾")
                 onClicked: fileMenu.popup(fileButton, 0, fileButton.height)
                 SubMenu {
                     id: fileMenu
-                    MenuItem { action: window.Window.window.newAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.openAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.saveAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.saveAsAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { text: qsTr("重新定位素材…"); enabled: editor.mediaPath !== "" && !editor.busy; onTriggered: relinkDialog.open() }
-                    MenuItem { text: qsTr("按时间码导入字幕…"); enabled: !editor.busy; onTriggered: timedSubtitleDialog.open() }
+                    SubMenu.Entry { action: window.Window.window.newAction }
+                    SubMenu.Entry { action: window.Window.window.openAction }
+                    SubMenu.Entry { action: window.Window.window.saveAction }
+                    SubMenu.Entry { action: window.Window.window.saveAsAction }
+                    SubMenu.Entry { text: qsTr("重新定位素材…"); enabled: editor.mediaPath !== "" && !editor.busy; onTriggered: relinkDialog.open() }
+                    SubMenu.Entry { text: qsTr("按时间码导入字幕…"); enabled: !editor.busy; onTriggered: timedSubtitleDialog.open() }
                     MenuSeparator { }
-                    MenuItem { action: window.Window.window.importAction; text: action.text + "    " + action.keySequence }
-                    MenuItem { action: window.Window.window.scriptAction; text: action.text + "    " + action.keySequence }
+                    SubMenu.Entry { action: window.Window.window.importAction }
+                    SubMenu.Entry { action: window.Window.window.scriptAction }
                     MenuSeparator { }
-                    MenuItem { action: window.Window.window.exportAction; text: action.text + "    " + action.keySequence; enabled: editor.canExport && !editor.busy }
-                    MenuItem { text: window.auxiliaryCollapsed ? qsTr("展开辅助栏") : qsTr("折叠辅助栏"); onTriggered: { window.auxiliaryCollapsed = !window.auxiliaryCollapsed; editor.setSessionState(Object.assign({}, editor.sessionState, { auxiliaryCollapsed: window.auxiliaryCollapsed })) } }
+                    SubMenu.Entry { action: window.Window.window.exportAction; enabled: (editor.canExport || editor.overlapCount > 0) && !editor.busy }
+                    SubMenu.Entry { text: window.auxiliaryCollapsed ? qsTr("展开辅助栏") : qsTr("折叠辅助栏"); onTriggered: { window.auxiliaryCollapsed = !window.auxiliaryCollapsed; editor.setSessionState(Object.assign({}, editor.sessionState, { auxiliaryCollapsed: window.auxiliaryCollapsed })) } }
                     MenuSeparator { }
-                    MenuItem { text: qsTr("ASR 复核"); enabled: editor.canReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startReview() }) }
-                    MenuItem { text: qsTr("AI 内容复核"); enabled: editor.canOmniReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startOmniSubtitleReview() }) }
-                    MenuItem { text: qsTr("复核时间映射"); enabled: editor.canOmniReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startWordMappingReview() }) }
-                    MenuItem { text: qsTr("设置…"); onTriggered: window.openSettings() }
-                    MenuItem { text: qsTr("关于"); onTriggered: window.openAbout() }
-                    MenuItem { text: qsTr("重置布局"); onTriggered: window.resetLayout() }
-                    MenuItem { text: qsTr("退出"); onTriggered: window.Window.window.close() }
+                    SubMenu.Entry { text: qsTr("ASR 复核"); enabled: editor.canReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startReview() }) }
+                    SubMenu.Entry { text: qsTr("AI 内容复核"); enabled: editor.canOmniReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startOmniSubtitleReview() }) }
+                    SubMenu.Entry { text: qsTr("复核时间映射"); enabled: editor.canOmniReview && !editor.busy; onTriggered: window.runCommand(function() { editor.startWordMappingReview() }) }
+                    SubMenu.Entry { text: qsTr("设置…"); onTriggered: window.openSettings() }
+                    SubMenu.Entry { text: qsTr("关于"); onTriggered: window.openAbout() }
+                    SubMenu.Entry { text: qsTr("重置布局"); onTriggered: window.resetLayout() }
+                    SubMenu.Entry { text: qsTr("退出"); onTriggered: window.Window.window.close() }
                 }
             }
-            CloudTaskMenu { cloud: editor.cloudSettings; tasks: [{id: "speechRecognition", name: "语音识别"}, {id: "subtitleWordMapping", name: "字幕时间映射复核"}, {id: "subtitleAudioReview", name: "字幕听音复核"}] }
+            MenuButton { text: qsTr("素材／文稿"); checkable: true; checked: !window.auxiliaryCollapsed; onClicked: window.auxiliaryCollapsed = !window.auxiliaryCollapsed }
             MenuButton { action: window.Window.window.importAction }
             MenuButton { action: window.Window.window.scriptAction }
             MenuButton { action: window.Window.window.saveAction }
@@ -662,12 +717,12 @@ Item {
                 onClicked: aiReviewMenu.popup(aiReviewButton, 0, aiReviewButton.height)
                 SubMenu {
                     id: aiReviewMenu
-                    MenuItem {
+                    SubMenu.Entry {
                         objectName: "wordMappingReviewMenuItem"
                         text: qsTr("复核时间映射")
                         onTriggered: editor.startWordMappingReview()
                     }
-                    MenuItem {
+                    SubMenu.Entry {
                         objectName: "subtitleContentReviewMenuItem"
                         text: qsTr("复核字幕内容")
                         onTriggered: editor.startOmniSubtitleReview()
@@ -675,23 +730,33 @@ Item {
                 }
             }
             Item { Layout.fillWidth: true }
+            CloudTaskMenu { cloud: editor.cloudSettings; tasks: [{id: "speechRecognition", name: "语音识别"}, {id: "subtitleWordMapping", name: "字幕时间映射复核"}, {id: "subtitleAudioReview", name: "字幕听音复核"}] }
             PrimaryButton { action: alignmentAction }
-            SubButton { action: window.Window.window.exportAction; enabled: editor.canExport && !editor.busy }
-            BusyIndicator {
-                running: editor.busy
-                visible: running
-                implicitWidth: 24
-                implicitHeight: 24
-                palette.dark: Theme.accent
+            SubButton { action: window.Window.window.exportAction; enabled: (editor.canExport || editor.overlapCount > 0) && !editor.busy }
+            SubBusyIndicator {
+                running: Theme.animationsEnabled && editor.busy
+                accent: true
             }
         }
     }
 
+    InlineNoticeBanner {
+        id: subtitleNotice
+        anchors.left: parent.left; anchors.right: parent.right; anchors.top: alignmentProgressDialog.bottom
+        message: window.preflightIssues.length > 0 ? (window.preflightIssues[0].title || qsTr("自动打轴前需要检查配置。"))
+                 : window.showOverlapNotice && editor.overlapCount > 0 ? qsTr("有 %1 处字幕重叠，处理后可导出。").arg(editor.overlapCount) : ""
+        error: window.preflightIssues.length > 0
+        actionText: window.preflightIssues.length > 0 ? qsTr("查看配置与修复") : qsTr("定位重叠")
+        onActionRequested: {
+            if (window.preflightIssues.length > 0) preflightDialog.open()
+            else editor.navigateOverlap(1)
+        }
+    }
     SplitView {
         id: verticalSplit
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: alignmentProgressDialog.bottom
+        anchors.top: subtitleNotice.bottom
         anchors.bottom: statusBar.top
         orientation: Qt.Vertical
         handle: Rectangle {
@@ -817,10 +882,10 @@ Item {
                             }
                             SubMenu {
                                 id: assetMenu
-                                MenuItem { text: qsTr("打开素材"); onTriggered: { const row = assetList.currentIndex; window.requestSubtitleLeave(function() { editor.openProjectFile(row) }, [editor.projectFiles[row].path]) } }
-                                MenuItem { text: qsTr("在资源管理器中打开文件夹"); onTriggered: editor.showProjectFileFolder(assetList.currentIndex) }
+                                SubMenu.Entry { text: qsTr("打开素材"); onTriggered: { const row = assetList.currentIndex; window.requestSubtitleLeave(function() { editor.openProjectFile(row) }, [editor.projectFiles[row].path]) } }
+                                SubMenu.Entry { text: qsTr("在资源管理器中打开文件夹"); onTriggered: editor.showProjectFileFolder(assetList.currentIndex) }
                                 MenuSeparator { }
-                                MenuItem { text: qsTr("从项目中移除"); onTriggered: { editor.removeProjectFile(assetList.currentIndex); assetList.currentIndex = -1 } }
+                                SubMenu.Entry { text: qsTr("从项目中移除"); onTriggered: { editor.removeProjectFile(assetList.currentIndex); assetList.currentIndex = -1 } }
                             }
                         }
                         ColumnLayout {
@@ -1006,7 +1071,7 @@ Item {
                                 id: subtitlePlaybackRate
                                 objectName: "playbackRateCombo"
                                 Layout.preferredWidth: 76
-                                enabled: editor.hasMedia && !editor.playing
+                                enabled: editor.hasMedia
                                 model: ["0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "1.75×", "2.0×", "2.5×", "3.0×"]
                                 currentIndex: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0].indexOf(editor.playbackRate)
                                 onActivated: editor.setPlaybackRate(parseFloat(currentText))
@@ -1100,8 +1165,40 @@ Item {
                                 id: rowMouse; objectName: "subtitleRowMouse"
                                 anchors.fill: parent; anchors.rightMargin: Theme.scrollBarSize
                                 hoverEnabled: true
+                                property string draggedCueId: ""
+                                property point pressPoint
+                                property bool placing: false
+                                preventStealing: !rowItem.model.timed
+                                cursorShape: placing ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                                onPressed: function(event) {
+                                    draggedCueId = rowItem.model.timed ? "" : rowItem.cueId
+                                    pressPoint = Qt.point(event.x, event.y)
+                                    placing = false
+                                }
+                                onPositionChanged: function(event) {
+                                    if (pressed && draggedCueId !== "" && Math.abs(event.x - pressPoint.x) + Math.abs(event.y - pressPoint.y) > 8)
+                                        placing = true
+                                }
+                                onReleased: function(event) {
+                                    const point = mapToItem(timelineScene, event.x, event.y)
+                                    if (placing && point.x >= 0 && point.x <= timelineScene.width
+                                        && point.y >= 0 && point.y <= timelineScene.height && window.commitPendingCue())
+                                        editor.locateCueAt(draggedCueId, Math.round((point.x + timelineScene.scrollOffset) / timelineScene.pixelsPerMs))
+                                    placing = false
+                                    draggedCueId = ""
+                                }
+                                onCanceled: { placing = false; draggedCueId = "" }
                                 onClicked: if (window.selectById(rowItem.cueId, true)) cueList.forceActiveFocus(Qt.MouseFocusReason)
                                 onDoubleClicked: if (window.selectById(rowItem.cueId, false)) editor.createOrEditCue()
+                            }
+                            SubButton {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12 + Theme.scrollBarSize
+                                anchors.top: parent.top
+                                anchors.topMargin: 4
+                                text: qsTr("AI 建议")
+                                visible: ["review", "suggested"].includes((rowItem.model.metadata || {}).omniReviewStatus)
+                                onClicked: window.openOmniSuggestion(rowItem.cueId, rowItem.model.text, rowItem.model.metadata)
                             }
                             SubToolTip {
                                 visible: rowMouse.containsMouse
@@ -1125,9 +1222,10 @@ Item {
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 4
                     Label { text: qsTr("字幕时间轴"); font.bold: true; color: Theme.text }
+                    SubButton { text: qsTr("样式…"); onClicked: stylePanel.open() }
                     SubButton { text: qsTr("吸附"); checkable: true; checked: editor.snapEnabled; shortcutHint: "S"; onClicked: editor.toggleSnap(); leftPadding: 8; rightPadding: 8 }
                     SubButton { text: qsTr("切分"); shortcutHint: "C"; enabled: !editor.busy; leftPadding: 8; rightPadding: 8; onClicked: window.runCommand(function() { editor.splitCurrentCue() }) }
-                    SubButton { text: qsTr("合并"); shortcutHint: "T"; enabled: !editor.busy; leftPadding: 8; rightPadding: 8; onClicked: window.runCommand(function() { editor.joinAroundPlayhead() }) }
+                    SubButton { text: qsTr("衔接"); shortcutHint: "T"; enabled: !editor.busy; leftPadding: 8; rightPadding: 8; onClicked: window.runCommand(function() { editor.joinAroundPlayhead() }) }
                     Label { text: editor.overlapCount > 0 ? qsTr("%1 处重叠").arg(editor.overlapCount) : ""; color: Theme.warning }
                     SubToolButton { visible: editor.overlapCount > 0; text: qsTr("上一处重叠"); icon.source: "icons/step-back.svg"; onClicked: window.runCommand(function() { editor.navigateOverlap(-1) }) }
                     SubToolButton { visible: editor.overlapCount > 0; text: qsTr("下一处重叠"); icon.source: "icons/step-forward.svg"; onClicked: window.runCommand(function() { editor.navigateOverlap(1) }) }
@@ -1224,7 +1322,7 @@ Item {
 
 
 
-    Dialog {
+    SubDialog {
         id: activeSubtitlesDialog; title: qsTr("当前同时出现的字幕"); modal: true; anchors.centerIn: parent
         width: Math.min(560, window.width - 32); height: Math.min(480, window.height - 32); standardButtons: Dialog.Close
         ListView { anchors.fill: parent; clip: true; model: editor.currentSubtitleItems; ScrollBar.vertical: SubScrollBar { }
@@ -1288,7 +1386,7 @@ Item {
                             visible: alignmentProgressBar.indeterminate
                             color: Theme.accent
                             SequentialAnimation on x {
-                                running: alignmentProgressBar.indeterminate && alignmentProgressDialog.visible
+                                running: Theme.animationsEnabled && alignmentProgressBar.indeterminate && alignmentProgressDialog.visible
                                 loops: Animation.Infinite
                                 NumberAnimation {
                                     from: -progressIndeterminate.width
@@ -1305,7 +1403,7 @@ Item {
             SubButton { text: alignmentProgressDialog.cancelRequested ? qsTr("取消中…") : qsTr("取消"); enabled: !alignmentProgressDialog.cancelRequested; onClicked: { alignmentProgressDialog.cancelRequested = true; editor.cancelAlignment() } }
         }
     }
-    Dialog {
+    SubDialog {
         id: preflightDialog
         title: qsTr("自动打轴前检查")
         modal: true
@@ -1356,7 +1454,7 @@ Item {
                 }
             }
         }
-        footer: DialogButtonBox {
+        footer: SubDialog.Footer {
             background: Rectangle { color: Theme.panelRaised }
             SubButton {
                 text: qsTr("打开设置")
@@ -1380,10 +1478,7 @@ Item {
             if (drop.hasUrls && editor.canImportFiles(drop.urls)) {
                 const urls = Array.from(drop.urls)
                 drop.acceptProposedAction()
-                if (!editor.validateImportFiles(urls)) return
-                window.requestSubtitleLeave(function() {
-                    editor.importFiles(urls)
-                }, urls)
+                window.importSelectedUrls(urls)
             }
         }
         Rectangle {
@@ -1427,7 +1522,7 @@ Item {
     Shortcut { sequence: subtitleCommand13.keySequence; enabled: subtitleCommand13.enabled && (window.visible && !window.textEditing && !window.modalEditing && !editor.busy); onActivated: subtitleCommand13.trigger() }
     Action { id: subtitleCommand14; text: qsTr("上一条结束到播放头"); property string keySequence: "4"; enabled: !editor.busy; onTriggered: window.runCommand(function() { editor.setPreviousEnd() } ) }
     Shortcut { sequence: subtitleCommand14.keySequence; enabled: subtitleCommand14.enabled && (window.visible && !window.textEditing && !window.modalEditing && !editor.busy); onActivated: subtitleCommand14.trigger() }
-    Action { id: subtitleCommand15; text: qsTr("合并播放头附近字幕"); property string keySequence: "T"; enabled: !editor.busy; onTriggered: window.runCommand(function() { editor.joinAroundPlayhead() } ) }
+    Action { id: subtitleCommand15; text: qsTr("衔接播放头附近字幕"); property string keySequence: "T"; enabled: !editor.busy; onTriggered: window.runCommand(function() { editor.joinAroundPlayhead() } ) }
     Shortcut { sequence: subtitleCommand15.keySequence; enabled: subtitleCommand15.enabled && (window.visible && !window.textEditing && !window.modalEditing && !editor.busy); onActivated: subtitleCommand15.trigger() }
     Action { id: subtitleCommand16; text: qsTr("设置当前开始"); property string keySequence: "["; enabled: !editor.busy; onTriggered: window.runCommand(function() { editor.setCurrentStart() } ) }
     Shortcut { sequence: subtitleCommand16.keySequence; enabled: subtitleCommand16.enabled && (window.visible && !window.textEditing && !window.modalEditing && !editor.busy); onActivated: subtitleCommand16.trigger() }

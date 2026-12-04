@@ -3,7 +3,9 @@
 #include "asr/audio_chunk_extractor.h"
 #include "roughcut/wav_exporter.h"
 #include "roughcut/rough_cut_project.h"
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
+#include <QtCore/QJsonDocument>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QSaveFile>
@@ -15,6 +17,29 @@
 #include <numbers>
 
 namespace subcue {
+QJsonObject ReferenceSamples::sourceRange(const QJsonValue &range)
+{
+    return range.isString() ? QJsonDocument::fromJson(range.toString().toUtf8()).object() : range.toObject();
+}
+
+QString ReferenceSamples::reviewFingerprint(const QJsonObject &asset, const QString &text, const QString &language)
+{
+    const auto audio = asset.value(QStringLiteral("sha256")).toString();
+    if (audio.size() != 64 || language.isEmpty()) return {};
+    // 归档与工程均可重映射资产 ID，确认记录绑定音频内容、源区间、语言和原文。
+    const QJsonArray input{1, audio, sourceRange(asset.value(QStringLiteral("sourceRange"))), language, text};
+    return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(input).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+}
+
+bool ReferenceSamples::transcriptConfirmed(const QJsonObject &scheme, const QJsonObject &asset)
+{
+    const auto review = scheme.value(QStringLiteral("processing")).toObject().value(QStringLiteral("transcriptReview")).toObject();
+    const auto fingerprint = reviewFingerprint(asset, scheme.value(QStringLiteral("transcript")).toString(), scheme.value(QStringLiteral("language")).toString());
+    return review.value(QStringLiteral("version")).toInt() == 1
+        && review.value(QStringLiteral("confirmedAtMs")).toInteger() > 0
+        && !fingerprint.isEmpty() && review.value(QStringLiteral("sha256")).toString() == fingerprint;
+}
+
 bool ReferenceSamples::derive(const QString &source, const QString &target, double startSeconds, double endSeconds,
     bool removeDc, bool reduceNoise, QString *error, const std::atomic<bool> *cancel)
 {

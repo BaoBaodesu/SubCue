@@ -101,6 +101,19 @@ private slots:
                  readFile(QFINDTESTDATA("../golden/sample.ass")));
     }
 
+    void assPreservesBraceContentAndColor()
+    {
+        const QList<Subtitle> source{
+            makeSubtitle(QStringLiteral("brace"), QStringLiteral("保留{说明}\r\n下一行"), 1'000, 2'000),
+        };
+        auto settings = SettingsManager::defaults();
+        settings.insert(QStringLiteral("fontColor"), QStringLiteral("red"));
+        settings.insert(QStringLiteral("outlineColor"), QStringLiteral("#80001020"));
+        const auto ass = AssWriter::build(source, 1920, 1080, settings);
+        QVERIFY(ass.contains(QStringLiteral("&H000000FF,&H000000FF,&H7F201000")));
+        QVERIFY(ass.contains(QStringLiteral("保留\\{{}说明}\\N下一行")));
+    }
+
     void modelAndCommands()
     {
         SubtitleDocument document;

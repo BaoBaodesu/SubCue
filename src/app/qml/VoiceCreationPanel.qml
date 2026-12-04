@@ -4,14 +4,17 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import SubCue
 
-Dialog {
+SubDialog {
     id: dialog
     objectName: "voiceCreationDialog"
     property var controller: null
     property var preview: null
     property string enginePython: ""
     property string modelDirectory: ""
-    property bool auditionStarted: false
+    signal useSavedPackage(string id)
+    property bool useAfterSave: false
+    property bool forQuick: false
+    property string engineKey: "qwen"
     readonly property var languageValues: ["Chinese", "Japanese", "English"]
     title: qsTr("创建声音包")
     modal: true
@@ -22,38 +25,56 @@ Dialog {
 
     function openCreate() {
         title = qsTr("创建声音包")
-        auditionStarted = false
+        useAfterSave = false
         if (preview) preview.stop()
-        controller.begin()
+        if (!controller.creating) controller.resumeDraft()
+        controller.setEngine(engineKey)
         open()
     }
     function openVersion(packageId) {
         title = qsTr("新增参考版本")
-        auditionStarted = false
+        useAfterSave = false
         if (preview) preview.stop()
         controller.beginVersion(packageId)
+        controller.setEngine(engineKey)
         open()
+    }
+    function openReview(versionId, previous) {
+        useAfterSave = false
+        if (preview) preview.stop()
+        controller.setEngine(engineKey)
+        if (controller.beginReferenceReview(versionId)) {
+            if (previous) previous.close()
+            title = qsTr("补核对参考")
+            open()
+        }
     }
     onClosed: {
         if (controller && controller.busy) controller.cancel()
         if (preview) preview.stop()
     }
+    onOpened: if (controller && controller.samples.length > 0 && controller.promptIndex < 0 && !controller.busy) controller.analyze()
     Connections {
         target: dialog.controller
         function onFinished(success) {
-            if (!dialog.visible || !dialog.controller || dialog.controller.busy) return
+            if (!success || !dialog.visible || !dialog.controller || dialog.controller.busy) return
             if (dialog.controller.creating && dialog.controller.samples.length > 0 && dialog.controller.promptIndex < 0) {
                 dialog.controller.analyze()
-            } else if (dialog.controller.canAudition && !dialog.auditionStarted) {
-                dialog.auditionStarted = true
-                dialog.controller.generateAudition(auditionText.text, dialog.enginePython, dialog.modelDirectory, dialog.languageValues[auditionLanguage.currentIndex])
             }
         }
         function onAuditionRequested(path, sha256) { if (dialog.visible && dialog.preview) dialog.preview.play(path, sha256) }
         function onPreviewResetRequested() {
             if (dialog.preview && (dialog.preview.loading || dialog.preview.playing || dialog.preview.paused)) dialog.preview.stop()
         }
-        function onPackageSaved(id) { dialog.close() }
+        function onPackageSaved(id) { if (dialog.useAfterSave) dialog.useSavedPackage(id); dialog.close() }
+    }
+    SubDialog {
+        id: discardReference
+        anchors.centerIn: parent
+        modal: true
+        title: qsTr("放弃这个音色草稿？")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: dialog.controller.discardDraft()
     }
     FileDialog {
         id: referenceFiles
@@ -61,7 +82,8 @@ Dialog {
         fileMode: FileDialog.OpenFiles
         nameFilters: [qsTr("音频 (*.wav *.flac *.mp3 *.m4a *.ogg)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            dialog.auditionStarted = false
+            if (selectedFiles.length > 0 && (packageName.text === "" || packageName.text === qsTr("新声音包")))
+                packageName.text = decodeURIComponent(String(selectedFiles[0]).split("/").pop()).replace(/\.[^.]+$/, "")
             dialog.controller.prepareSamples(selectedFiles, true)
         }
     }
@@ -70,10 +92,15 @@ Dialog {
         spacing: 12
         RowLayout {
             Layout.fillWidth: true
-            Label { text: qsTr("导入参考，自动生成试听，再保存"); color: Theme.text; font.bold: true; font.pixelSize: 16; Layout.fillWidth: true }
+            Label { text: qsTr("导入录音，核对参考片段，再生成试听"); color: Theme.text; font.bold: true; font.pixelSize: 16; Layout.fillWidth: true }
+            SubButton {
+                text: qsTr("放弃草稿…")
+                enabled: dialog.controller && !dialog.controller.busy && dialog.controller.samples.length > 0
+                onClicked: discardReference.open()
+            }
             SubButton { text: qsTr("关闭"); onClicked: dialog.close() }
         }
-        Label { text: qsTr("默认参考用于 Qwen 即时克隆，不是训练模型。原始音频与裁切版本都会保留。"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Label { text: qsTr("逐段试听参考原音，确认文字和语言。默认参考用于生成试听。"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
         SplitView {
             Layout.fillWidth: true; Layout.fillHeight: true
             Rectangle {
@@ -93,12 +120,12 @@ Dialog {
                     Label { text: qsTr("可一次选择多段。正常素材自动处理，默认参考可更改。"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     ListView {
                         id: referenceList; objectName: "voiceReferenceList"; Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                        model: dialog.controller ? dialog.controller.samples : []
+                        model: dialog.controller ? dialog.controller.samples.length : 0
                         spacing: 12
                         ScrollBar.vertical: SubScrollBar {}
                         delegate: Rectangle {
-                            required property var modelData
                             required property int index
+                            readonly property var modelData: dialog.controller ? (dialog.controller.samples[index] || {}) : ({})
                             width: referenceList.width; implicitHeight: sampleColumn.implicitHeight + 20
                             color: dialog.controller && dialog.controller.promptIndex === index ? Theme.selection : Theme.panel
                             border.color: dialog.controller && dialog.controller.promptIndex === index ? Theme.accent : Theme.divider
@@ -106,7 +133,9 @@ Dialog {
                                 id: sampleColumn; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10; spacing: 7
                                 Label {
                                     Layout.fillWidth: true; elide: Text.ElideRight; color: Theme.text
-                                    text: qsTr("%1. %2").arg(index + 1).arg((modelData.sourcePath || modelData.referencePath || "").split("/").pop())
+                                    text: qsTr("%1. %2 · %3–%4 秒").arg(index + 1)
+                                        .arg((modelData.sourcePath || modelData.referencePath || "").split("/").pop())
+                                        .arg(Number(modelData.startSeconds || 0).toFixed(2)).arg(Number(modelData.endSeconds || 0).toFixed(2))
                                 }
                                 Label {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: Theme.fontSizeSmall
@@ -129,15 +158,26 @@ Dialog {
                                     currentIndex: Math.max(0, dialog.languageValues.indexOf(modelData.referenceLanguage || "Chinese"))
                                     onActivated: function(languageIndex) { dialog.controller.editTranscript(index, transcript.text, dialog.languageValues[languageIndex]) }
                                 }
-                                TextArea {
+                                SubTextField.MultiLine {
                                     id: transcript; objectName: "voiceReferenceTranscript"; Layout.fillWidth: true; Layout.preferredHeight: 62
                                     text: modelData.transcript || ""; placeholderText: qsTr("与参考音频一致的转写")
                                     wrapMode: TextEdit.Wrap; selectByMouse: true; readOnly: !!modelData.error
+                                    function flush() {
+                                        if (!inputMethodComposing && dialog.controller && !dialog.controller.busy && text !== (modelData.transcript || ""))
+                                            dialog.controller.editTranscript(index, text, dialog.languageValues[referenceLanguage.currentIndex])
+                                    }
+                                    onTextChanged: if (activeFocus && !inputMethodComposing) transcriptDelay.restart()
+                                    onInputMethodComposingChanged: if (!inputMethodComposing && activeFocus) transcriptDelay.restart()
+                                    onActiveFocusChanged: if (!activeFocus) { transcriptDelay.stop(); flush() }
+                                    Timer { id: transcriptDelay; interval: 250; onTriggered: transcript.flush() }
                                 }
                                 SubButton {
-                                    objectName: "updateVoiceTranscript"; text: qsTr("更新转写")
-                                    enabled: !modelData.error && dialog.controller && !dialog.controller.busy
-                                    onClicked: dialog.controller.editTranscript(index, transcript.text, dialog.languageValues[referenceLanguage.currentIndex])
+                                    objectName: "confirmVoiceReference"
+                                    text: modelData.transcriptConfirmed ? qsTr("已核对") : qsTr("确认本片段")
+                                    enabled: dialog.controller && !dialog.controller.busy && !modelData.transcriptConfirmed
+                                        && !modelData.error && modelData.quality && modelData.quality.peak > 0
+                                        && !transcript.inputMethodComposing && (dialog.engineKey === "index" || transcript.text.trim() !== "")
+                                    onClicked: dialog.controller.confirmTranscript(index, transcript.text, dialog.languageValues[referenceLanguage.currentIndex])
                                 }
                             }
                         }
@@ -146,7 +186,7 @@ Dialog {
                     SubButton {
                         objectName: "analyzeVoiceReferences"; text: qsTr("重新分析素材")
                         enabled: dialog.controller && !dialog.controller.busy && dialog.controller.samples.length > 0
-                        onClicked: { dialog.auditionStarted = false; dialog.controller.analyze() }
+                        onClicked: dialog.controller.analyze()
                     }
                 }
             }
@@ -155,6 +195,7 @@ Dialog {
                 ScrollView {
                     id: creationSettingsScroll; objectName: "creationSettingsScroll"
                     anchors.fill: parent; anchors.margins: 14; contentWidth: availableWidth; clip: true
+                    ScrollBar.vertical: SubScrollBar {}
                     ColumnLayout {
                         width: creationSettingsScroll.availableWidth; spacing: 10
                         Label { text: qsTr("真实试听与保存"); color: Theme.text; font.bold: true }
@@ -163,16 +204,15 @@ Dialog {
                         Label { text: qsTr("输出语言"); color: Theme.secondaryText }
                         SubComboBox { id: auditionLanguage; objectName: "creationAuditionLanguage"; Layout.fillWidth: true; model: [qsTr("中文"), qsTr("日语"), qsTr("英语")] }
                         Label { text: qsTr("试听文本"); color: Theme.secondaryText }
-                        TextArea {
+                        SubTextField.MultiLine {
                             id: auditionText; objectName: "creationAuditionText"; Layout.fillWidth: true; Layout.preferredHeight: 118
                             text: qsTr("这是新建声音包的真实试听。")
                             wrapMode: TextEdit.Wrap; selectByMouse: true
                         }
                         PrimaryButton {
-                            objectName: "generateVoiceAudition"; text: qsTr("生成真实试听")
+                            objectName: "generateVoiceAudition"; text: dialog.controller && dialog.controller.busy ? qsTr("处理中…") : qsTr("生成试听")
                             enabled: dialog.controller && dialog.controller.canAudition
                             onClicked: {
-                                dialog.auditionStarted = true
                                 dialog.controller.generateAudition(auditionText.text, dialog.enginePython, dialog.modelDirectory, dialog.languageValues[auditionLanguage.currentIndex])
                             }
                         }
@@ -186,16 +226,16 @@ Dialog {
                             color: dialog.controller && dialog.controller.statusIsWarning ? Theme.warning : Theme.secondaryText
                             text: dialog.controller ? dialog.controller.statusText : ""
                         }
-                        Label {
-                            visible: dialog.controller && dialog.controller.previewDiagnostics.promptCacheSource !== undefined
-                            Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText; font.pixelSize: Theme.fontSizeSmall
-                            text: dialog.controller ? qsTr("真实模型已返回音频 · 参考条件 %1 · 生成后可播放检查").arg(dialog.controller.previewDiagnostics.promptCacheSource) : ""
-                        }
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.divider }
                         PrimaryButton {
                             objectName: "saveVoicePackage"; text: qsTr("保存已验证声音包")
                             enabled: dialog.controller && dialog.controller.creating && dialog.controller.verified && !dialog.controller.busy && packageName.text.trim() !== ""
-                            onClicked: dialog.controller.savePackage(packageName.text, false)
+                            onClicked: { dialog.useAfterSave = false; dialog.controller.savePackage(packageName.text, false) }
+                        }
+                        PrimaryButton {
+                            text: dialog.forQuick ? qsTr("保存并用于快配") : qsTr("保存并用于当前工程")
+                            enabled: dialog.controller && dialog.controller.creating && dialog.controller.verified && !dialog.controller.busy && packageName.text.trim() !== ""
+                            onClicked: { dialog.useAfterSave = true; dialog.controller.savePackage(packageName.text, false) }
                         }
                         SubButton {
                             objectName: "saveVoiceDraft"; text: qsTr("保存为未验证草稿")
@@ -203,7 +243,7 @@ Dialog {
                             onClicked: dialog.controller.savePackage(packageName.text, true)
                         }
                         Label { text: qsTr("未验证草稿保留参考素材，可稍后生成试听；不会伪称模型训练完成。"); color: Theme.secondaryText; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                        SubButton { text: qsTr("配置 Qwen 环境与模型"); onClicked: if (dialog.Window.window) dialog.Window.window.openSettings("voice", "settingsVoicePython") }
+                        SubButton { text: qsTr("配置引擎环境与模型"); onClicked: if (dialog.Window.window) dialog.Window.window.openSettings("voice", "settingsVoicePython") }
                     }
                 }
             }

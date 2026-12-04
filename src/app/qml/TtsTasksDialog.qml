@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import SubCue
 
-Dialog {
+SubDialog {
     id: dialog
     property var controller
     property int offset: 0
@@ -60,7 +60,7 @@ Dialog {
             SubButton { text: qsTr("刷新"); enabled: controller && !controller.recordsLoading; onClicked: refresh() }
             SubButton { text: qsTr("全部批次"); visible: batchFilter !== ""; enabled: controller && !controller.recordsLoading; onClicked: { batchFilter = ""; offset = 0; refresh() } }
             Item { Layout.fillWidth: true }
-            BusyIndicator { running: controller && controller.recordsLoading; visible: running; implicitWidth: 24; implicitHeight: 24 }
+            SubBusyIndicator { running: Theme.animationsEnabled && controller && controller.recordsLoading }
         }
     }
 }

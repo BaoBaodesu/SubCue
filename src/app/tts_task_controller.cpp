@@ -1,4 +1,5 @@
 #include "tts_task_controller.h"
+#include "tts/reference_samples.h"
 #include "application_context.h"
 #include "project_session.h"
 #include "project/project_store.h"
@@ -59,7 +60,12 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
             : QStringLiteral("请等待当前存储操作完成，并选择 1–500 个句段。");
         emit statusChanged(); return false;
     }
+    const auto cloudAccount = jobs.first().billing.value(QStringLiteral("cloudAccountId")).toString();
     for (const auto &job : jobs) {
+        if (capabilities.cloud && (cloudAccount.isEmpty() || job.billing.value(QStringLiteral("cloudAccountId")).toString() != cloudAccount
+            || job.billing.value(QStringLiteral("businessSpace")) != jobs.first().billing.value(QStringLiteral("businessSpace")))) {
+            status_ = QStringLiteral("云端批次的账号或业务空间不一致，未派发。"); emit statusChanged(); return false;
+        }
         if (job.input.projectId != session_->projectId() || job.input.projectGeneration != session_->generation()) {
             status_ = QStringLiteral("任务不属于当前工程或代次。"); emit statusChanged(); return false;
         }
@@ -68,13 +74,13 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
     const QString path = session_->storagePath();
     const QString batchId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const quint64 epoch = ++epoch_;
-    if (capabilities.cloud && !jobs.first().billing.value(QStringLiteral("cloudAccountId")).toString().isEmpty()
-        && !context_->trackCloudTask(this, jobs.first().billing.value(QStringLiteral("cloudAccountId")).toString(), [self = QPointer<TtsTaskController>(this)] {
+    if (capabilities.cloud && !context_->trackCloudTask(this, cloudAccount, [self = QPointer<TtsTaskController>(this)] {
             if (self) self->cancelAndWait();
         })) { status_ = QStringLiteral("正在修改云端凭据，请稍后启动任务。"); emit statusChanged(); return false; }
     segmentStates_.clear();
-    for (const auto &job : jobs) segmentStates_.insert(job.input.segmentId, QStringLiteral("generating"));
+    for (const auto &job : jobs) segmentStates_.insert(job.input.segmentId, QStringLiteral("queued"));
     cancel_ = false; busy_ = true; status_ = QStringLiteral("正在排队生成；编辑与工作区切换可继续。");
+    emit batchStarted(batchId);
     emit busyChanged(); emit statusChanged();
     auto promise = std::make_shared<QPromise<void>>(); promise->start(); task_ = promise->future();
     const QPointer<TtsTaskController> self(this);
@@ -112,8 +118,9 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                             || binding.value(QStringLiteral("region")).toString() != job.input.region
                             || binding.value(QStringLiteral("providerVoiceId")).toString() != job.input.providerVoiceId
                             || binding.value(QStringLiteral("businessSpace")) != job.billing.value(QStringLiteral("businessSpace"))
-                            || binding.value(QStringLiteral("credentialReference")) != job.billing.value(QStringLiteral("credentialReference"))) {
-                            error = QStringLiteral("云声音版本与冻结的模型、业务空间或凭据引用不一致，未派发。"); break;
+                            || job.billing.value(QStringLiteral("cloudAccountId")).toString().isEmpty()
+                            || binding.value(QStringLiteral("cloudAccountId")) != job.billing.value(QStringLiteral("cloudAccountId"))) {
+                            error = QStringLiteral("云声音版本与冻结的账号、模型或业务空间不一致，请重新绑定音色。未派发。"); break;
                         }
                     }
                     if (capabilities.referenceRequired) {
@@ -125,6 +132,10 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                         if (voice) {
                             const auto metadata = voice->value(QStringLiteral("metadata")).toObject();
                             if (job.input.referenceSchemeId.isEmpty()) {
+                                if (!metadata.value(QStringLiteral("referenceSchemeId")).toString().isEmpty()) {
+                                    error = QStringLiteral("任务缺少声音包的参考片段，请重新绑定版本。未派发。");
+                                    break;
+                                }
                                 validReference = voice->value(QStringLiteral("referenceAssetId")).toString() == job.input.referenceAssetId
                                     && voice->value(QStringLiteral("referenceSha256")).toString() == QString::fromLatin1(job.input.referenceSha256.toHex())
                                     && (!capabilities.transcriptRequired || metadata.value(QStringLiteral("referenceText")).toString() == job.input.referenceText);
@@ -133,12 +144,17 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                                     const auto scheme = schemeValue.toObject();
                                     if (scheme.value(QStringLiteral("id")).toString() != job.input.referenceSchemeId) continue;
                                     const auto asset = scheme.value(QStringLiteral("asset")).toObject();
+                                    if (!ReferenceSamples::transcriptConfirmed(scheme, asset)) {
+                                        error = QStringLiteral("声音包参考尚未核对，请补核对并绑定新版本。未派发。");
+                                        break;
+                                    }
                                     validReference = asset.value(QStringLiteral("projectAssetId")).toString() == job.input.referenceAssetId
                                         && asset.value(QStringLiteral("sha256")).toString() == QString::fromLatin1(job.input.referenceSha256.toHex())
                                         && scheme.value(QStringLiteral("language")).toString() == job.input.referenceLanguage
                                         && (!capabilities.transcriptRequired || scheme.value(QStringLiteral("transcript")).toString() == job.input.referenceText);
                                 }
                             }
+                            if (!error.isEmpty()) break;
                             if (!job.input.engineBindingId.isEmpty()) {
                                 bool validBinding = false;
                                 for (const auto &bindingValue : metadata.value(QStringLiteral("voicePackage")).toObject().value(QStringLiteral("bindings")).toArray()) {
@@ -197,6 +213,9 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                         qualityFailures.append(QJsonObject{{QStringLiteral("jobId"), result.jobId}, {QStringLiteral("message"), qualityError}}); return;
                     }
                     const QString takeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                    QString segment;
+                    for (const auto &job : jobs) if (job.id == result.jobId) { segment = job.input.segmentId; break; }
+                    QJsonObject committedRow;
                     QString committedPath;
                     storage([&] {
                         ProjectStore store(path);
@@ -210,20 +229,20 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                             {QStringLiteral("elapsedMs"), result.elapsedMs}, {QStringLiteral("diagnostics"), result.diagnostics},
                             {QStringLiteral("quality"), quality->toJson()}}, result.usage, &error)
                             || !store.finish(result.jobId, takeId, result.audioPath, &error, quality->sha256, cancel)) return;
-                        const auto latest = store.history(0, 1, &error);
+                        const auto latest = store.segmentTakes(segment, 0, 1, &error);
                         if (latest.isEmpty() || latest.first().toObject().value(QStringLiteral("id")).toString() != takeId) {
                             error = QStringLiteral("已提交结果无法定位。"); return;
                         }
-                        committedPath = store.resolveAudioPath(latest.first().toObject().value(QStringLiteral("audioPath")).toString());
+                        committedRow = latest.first().toObject();
+                        committedPath = store.resolveAudioPath(committedRow.value(QStringLiteral("audioPath")).toString());
                     });
                     if (!error.isEmpty()) { retained = !cancel->load(); throw std::runtime_error("result storage failed"); }
                     committed.insert(result.jobId);
-                    QString segment;
-                    for (const auto &job : jobs) if (job.id == result.jobId) { segment = job.input.segmentId; break; }
-                    QMetaObject::invokeMethod(self.data(), [self, epoch, segment, id = result.jobId, takeId, committedPath, mock = result.mock] {
+                    QMetaObject::invokeMethod(self.data(), [self, epoch, segment, id = result.jobId, takeId, committedPath, committedRow, mock = result.mock] {
                         if (!self || self->epoch_ != epoch) return;
                         self->segmentStates_.insert(segment, QStringLiteral("candidate"));
-                        self->status_ = QStringLiteral("批次共 %1 句 · 已完成 %2 句；新候选等待试听和应用。").arg(self->segmentStates_.size()).arg(self->segmentStates_.values().count(QVariant(QStringLiteral("candidate")))); emit self->statusChanged();
+                        self->status_ = QStringLiteral("批次共 %1 句 · 已完成 %2 句").arg(self->segmentStates_.size()).arg(self->segmentStates_.values().count(QVariant(QStringLiteral("candidate")))); emit self->statusChanged();
+                        emit self->takeStored(committedRow);
                         emit self->candidateCommitted(id, takeId, committedPath, mock);
                     }, Qt::QueuedConnection);
                 };
@@ -232,6 +251,15 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
                         if (!ProjectStore(path).transitionJob(id, ProjectStore::JobState::Queued, ProjectStore::JobState::Running, {}, &error)) return;
                     });
                     if (!error.isEmpty()) throw std::runtime_error("job start storage failed");
+                    for (qsizetype i = 0; i < jobs.size(); ++i) if (jobs[i].id == id) {
+                        QMetaObject::invokeMethod(self.data(), [self, epoch, segment = jobs[i].input.segmentId, ordinal = i + 1] {
+                            if (!self || self->epoch_ != epoch) return;
+                            self->segmentStates_.insert(segment, QStringLiteral("generating"));
+                            self->status_ = QStringLiteral("正在生成第 %1／%2 句，已完成 %3 句。").arg(ordinal).arg(self->total()).arg(self->completed());
+                            emit self->statusChanged();
+                        }, Qt::QueuedConnection);
+                        break;
+                    }
                 };
                 report = std::visit([&](const auto &value) {
                     if constexpr (std::is_same_v<std::decay_t<decltype(value)>, CloudTtsProvider>) {
@@ -297,13 +325,14 @@ bool TtsTaskController::start(std::variant<LocalTtsProvider, CloudTtsProvider> p
         const bool success = error.isEmpty() && !cancel->load() && report.success();
         const QString message = success ? QStringLiteral("候选已提交，未自动应用或覆盖编辑。")
             : (cancel->load() ? QStringLiteral("生成已取消，已提交候选保留。") + error : error);
-        QMetaObject::invokeMethod(self.data(), [self, epoch, success, message, jobs, committed, cancelled = cancel->load()] {
+        QMetaObject::invokeMethod(self.data(), [self, epoch, batchId, success, message, jobs, committed, cancelled = cancel->load()] {
             if (!self || self->epoch_ != epoch) return;
             for (const auto &job : jobs) {
                 // Provider 返回音频不代表候选已落库；取消或写入失败不能计为完成。
                 const bool completed = committed.contains(job.id);
                 self->segmentStates_.insert(job.input.segmentId, completed ? QStringLiteral("candidate") : cancelled ? QStringLiteral("pending") : QStringLiteral("failed"));
             }
+            emit self->batchFinished(batchId, success && committed.size() == jobs.size() && !self->cancel_.load());
             self->busy_ = false; self->status_ = message + QStringLiteral(" 共 %1 句，完成 %2 句，失败 %3 句。").arg(self->segmentStates_.size()).arg(self->segmentStates_.values().count(QVariant(QStringLiteral("candidate")))).arg(self->segmentStates_.values().count(QVariant(QStringLiteral("failed")))); emit self->busyChanged(); emit self->statusChanged();
             emit self->finished(success, message);
         }, Qt::QueuedConnection);

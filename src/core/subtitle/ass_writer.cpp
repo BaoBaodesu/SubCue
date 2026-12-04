@@ -4,16 +4,18 @@
 
 #include <QtCore/QHash>
 #include <QtCore/QSaveFile>
+#include <QtGui/QColor>
 
 namespace subcue {
 namespace {
 
-QString assColor(QString value, const QString &alpha = QStringLiteral("00"))
+QString assColor(const QString &value, const QColor &fallback)
 {
-    while (value.startsWith(QChar(u'#'))) value.remove(0, 1);
-    if (value.size() != 6) value = QStringLiteral("FFFFFF");
-    return QStringLiteral("&H%1%2%3%4")
-        .arg(alpha, value.mid(4, 2), value.mid(2, 2), value.mid(0, 2));
+    const QColor parsed(value);
+    const QColor color = parsed.isValid() ? parsed : fallback;
+    const quint32 abgr = (quint32(255 - color.alpha()) << 24)
+        | (quint32(color.blue()) << 16) | (quint32(color.green()) << 8) | quint32(color.red());
+    return QStringLiteral("&H") + QStringLiteral("%1").arg(abgr, 8, 16, QChar(u'0')).toUpper();
 }
 
 int scaledTiesToEven(int value, int height)
@@ -46,9 +48,9 @@ QString AssWriter::build(const QList<Subtitle> &subtitles, int width, int height
     const QString font = settings.value(QStringLiteral("fontFamily"))
         .toString(QStringLiteral("Microsoft YaHei"));
     const QString primary = assColor(settings.value(QStringLiteral("fontColor"))
-        .toString(QStringLiteral("#FFFFFF")));
+        .toString(), QColor(Qt::white));
     const QString outline = assColor(settings.value(QStringLiteral("outlineColor"))
-        .toString(QStringLiteral("#000000")));
+        .toString(), QColor(Qt::black));
     const int outlineSize = settings.value(QStringLiteral("outlineSize")).toInt(2);
     const int shadow = settings.value(QStringLiteral("shadow")).toInt(0);
 
@@ -63,7 +65,10 @@ QString AssWriter::build(const QList<Subtitle> &subtitles, int width, int height
     for (const Subtitle &subtitle : subtitles) {
         if (!subtitle.isExportable()) continue;
         QString text = subtitle.text;
-        text.replace(QChar(u'\r'), QString());
+        // 空覆盖块让 VSFilter 保留括号内的文字，libass 同时保留字面左括号。
+        text.replace(QChar(u'{'), QStringLiteral("\\{{}"));
+        text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        text.replace(QChar(u'\r'), QChar(u'\n'));
         text.replace(QChar(u'\n'), QStringLiteral("\\N"));
         output += QStringLiteral("Dialogue: 0,%1,%2,Default,,0,0,0,,%3\n")
             .arg(timecode::formatAss(subtitle.start), timecode::formatAss(subtitle.end), text);

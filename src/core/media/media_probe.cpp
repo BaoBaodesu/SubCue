@@ -41,13 +41,17 @@ double rationalValue(AVRational value)
 
 } // namespace
 
-ProbeResult MediaProbe::probe(const QString &path)
+ProbeResult MediaProbe::probe(const QString &path, const std::atomic<bool> *cancel)
 {
     if (!QFileInfo::exists(path)) {
         return AppError(ErrorDomain::Media, AVERROR(ENOENT), QStringLiteral("媒体文件不存在"), path);
     }
 
-    AVFormatContext *rawContext = nullptr;
+    AVFormatContext *rawContext = avformat_alloc_context();
+    if (!rawContext) return AppError(ErrorDomain::Media, AVERROR(ENOMEM), QStringLiteral("无法创建媒体上下文"), path);
+    if (cancel) rawContext->interrupt_callback = {[](void *opaque) {
+        return static_cast<const std::atomic<bool> *>(opaque)->load() ? 1 : 0;
+    }, const_cast<std::atomic<bool> *>(cancel)};
     const QByteArray nativePath = path.toUtf8();
     int result = avformat_open_input(&rawContext, nativePath.constData(), nullptr, nullptr);
     if (result < 0) {

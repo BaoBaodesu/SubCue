@@ -32,14 +32,22 @@
 #include <QtGui/QWindow>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
+#include <QtQuick/QQuickWindow>
 #include <QtQuickControls2/QQuickStyle>
+
+#include <atomic>
 
 int main(int argc, char *argv[])
 {
+    QElapsedTimer startup;
+    startup.start();
+    std::atomic<quint64> presentedFrames{0};
     QGuiApplication application(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("SubCue"));
     QCoreApplication::setApplicationName(QStringLiteral("SubCue"));
     QCoreApplication::setApplicationVersion(QStringLiteral("0.1.1"));
+    const auto appData = qEnvironmentVariable("APPDATA");
+    if (!appData.isEmpty()) subcue::installFileLogging(QDir(appData).filePath(QStringLiteral("SubCue/logs")));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     application.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/SubCue/src/app/qml/icons/app-icon.png")));
 
@@ -132,7 +140,18 @@ int main(int argc, char *argv[])
     subcue::AudioPreviewController audioPreview(&context, &projectSession);
     subcue::VoiceAudioController voiceAudio(&context, &projectSession, &voiceStudio, &audioPreview);
     projectSession.setVoiceServices(&ttsTasks, &voiceLibrary, &voiceAudio);
+    voiceStudio.setAutoAdopt(true);
+    subcue::ProjectSession quickSession(&context, nullptr, nullptr);
+    subcue::VoiceStudioController quickStudio(&context, &quickSession);
+    subcue::TtsTaskController quickTasks(&context, &quickSession);
+    subcue::VoiceAudioController quickAudio(&context, &quickSession, &quickStudio, &audioPreview);
+    quickStudio.setAutoAdopt(true);
+    quickStudio.setTasks(&quickTasks);
+    quickSession.setVoiceServices(&quickTasks, nullptr, &quickAudio);
     subcue::WorkspaceRouter workspaceRouter(&controller, &roughCutController);
+    QObject::connect(&workspaceRouter, &subcue::WorkspaceRouter::workspaceChanged, &quickSession, [&] {
+        if (workspaceRouter.workspace() == QLatin1String("voice") && !quickSession.active()) quickSession.openVoiceDraft();
+    });
     workspaceRouter.setProjectSession(&projectSession);
     workspaceRouter.setAudioPreview(&audioPreview);
     if (application.arguments().contains(QStringLiteral("--roughcut-workspace")))
@@ -145,6 +164,8 @@ int main(int argc, char *argv[])
         if (elapsed > 450) qCWarning(subcueLog) << "ui_event_delay_ms=" << elapsed - 250;
     });
     responsivenessTimer.start(250);
+    // 启动测量结束后停止心跳，空闲编辑器无需持续轮询。
+    QTimer::singleShot(5000, &responsivenessTimer, &QTimer::stop);
     subcue::NativeTheme nativeTheme;
 
     QQmlApplicationEngine engine;
@@ -158,6 +179,10 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("voiceCreation"), &voiceCreation);
     engine.rootContext()->setContextProperty(QStringLiteral("voiceStudio"), &voiceStudio);
     engine.rootContext()->setContextProperty(QStringLiteral("voiceAudio"), &voiceAudio);
+    engine.rootContext()->setContextProperty(QStringLiteral("quickVoiceSession"), &quickSession);
+    engine.rootContext()->setContextProperty(QStringLiteral("quickVoiceStudio"), &quickStudio);
+    engine.rootContext()->setContextProperty(QStringLiteral("quickVoiceTasks"), &quickTasks);
+    engine.rootContext()->setContextProperty(QStringLiteral("quickVoiceAudio"), &quickAudio);
     engine.rootContext()->setContextProperty(QStringLiteral("audioPreview"), &audioPreview);
     engine.rootContext()->setContextProperty(QStringLiteral("gpuQueue"), &subcue::InferenceManager::instance());
     engine.rootContext()->setContextProperty(QStringLiteral("nativeTheme"), &nativeTheme);
@@ -177,17 +202,50 @@ int main(int argc, char *argv[])
                 nativeTheme.applyDarkTitleBar(window);
             }
         });
+    const bool profileStartup = qEnvironmentVariableIsSet("SUBCUE_PROFILE_STARTUP");
+    const bool smokeTest = application.arguments().contains(QStringLiteral("--smoke-test"));
+    engine.setInitialProperties({{QStringLiteral("deferInitialWorkspace"), !smokeTest}});
+    const auto initializedMs = startup.elapsed();
     engine.loadFromModule(QStringLiteral("SubCue"), QStringLiteral("AppRouter"));
     // 加载失败必须直接失败，不能被 smoke-test 的 quit() 覆盖退出码。
     if (engine.rootObjects().isEmpty()) return EXIT_FAILURE;
+    auto *root = engine.rootObjects().constFirst();
+    if (profileStartup) {
+        qCInfo(subcueLog) << "startup_initialized_ms=" << initializedMs << "qml_loaded_ms=" << startup.elapsed();
+        QTimer::singleShot(0, &application, [&startup] { qCInfo(subcueLog) << "startup_event_dispatch_ms=" << startup.elapsed(); });
+        if (auto *window = qobject_cast<QQuickWindow *>(root)) {
+            QObject::connect(window, &QQuickWindow::afterAnimating, window, [window, &startup, ready = false]() mutable {
+                if (!ready && window->property("initialWorkspaceLoaded").toBool()) {
+                    ready = true;
+                    qCInfo(subcueLog) << "startup_workspace_ready_ms=" << startup.elapsed();
+                }
+            });
+            QObject::connect(window, &QQuickWindow::frameSwapped, window, [&startup, &presentedFrames] {
+                if (presentedFrames.fetch_add(1, std::memory_order_relaxed) == 0)
+                    qCInfo(subcueLog) << "startup_first_frame_swapped_ms=" << startup.elapsed();
+            }, Qt::DirectConnection);
+            QTimer::singleShot(5000, window, [window, &presentedFrames] {
+                const auto first = presentedFrames.load(std::memory_order_relaxed);
+                QTimer::singleShot(30000, window, [&presentedFrames, first] {
+                    qCInfo(subcueLog) << "startup_idle_sample_30s_frames="
+                        << presentedFrames.load(std::memory_order_relaxed) - first;
+                });
+            });
+        }
+    }
 
-    if (application.arguments().contains(QStringLiteral("--smoke-test"))) {
+    if (smokeTest) {
+        if (!root->property("initialWorkspaceLoaded").toBool()) {
+            qCCritical(subcueLog) << "Startup smoke test could not load the initial workspace";
+            return EXIT_FAILURE;
+        }
         QTimer::singleShot(0, &application, &QCoreApplication::quit);
     }
 
     qCInfo(subcueLog) << "SubCue native application started" << QCoreApplication::applicationVersion()
         << QCoreApplication::applicationFilePath() << "built=" << __DATE__ << __TIME__;
     const int result = application.exec();
+    quickSession.shutdown(result == EXIT_SUCCESS);
     projectSession.shutdown(result == EXIT_SUCCESS);
     return result;
 }
