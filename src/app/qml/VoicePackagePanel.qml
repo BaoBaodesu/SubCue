@@ -135,7 +135,7 @@ ColumnLayout {
         visible: manageButton.checked
         Layout.fillWidth: true
         SubTextField { id: packageName; Layout.fillWidth: true; placeholderText: qsTr("声音包名称"); text: panel.currentPackage.name || ""; selectByMouse: true }
-        TextArea { id: packageDescription; Layout.fillWidth: true; Layout.preferredHeight: 52; text: panel.currentPackage.description || ""; placeholderText: qsTr("用途、语气或备注"); wrapMode: TextEdit.Wrap; selectByMouse: true }
+        SubTextField.MultiLine { id: packageDescription; Layout.fillWidth: true; Layout.preferredHeight: 52; text: panel.currentPackage.description || ""; placeholderText: qsTr("用途、语气或备注") }
         SubButton { text: qsTr("保存名称与说明"); enabled: panel.controller && !panel.controller.busy && packageName.text.trim() !== ""; onClicked: panel.controller.renamePackage(panel.currentPackage.id, packageName.text, packageDescription.text) }
         SubButton { text: qsTr("新增参考版本"); enabled: panel.controller && !panel.controller.busy && panel.creation && !panel.creation.busy && !panel.currentPackage.archived; onClicked: panel.createVersionRequested(panel.currentPackage.id) }
         RowLayout {
@@ -181,11 +181,10 @@ ColumnLayout {
         }
     }
     Label { text: qsTr("试听文本"); color: Theme.secondaryText }
-    TextArea {
+    SubTextField.MultiLine {
         id: freeText; objectName: "freeVoiceText"; Layout.fillWidth: true; Layout.preferredHeight: 104
         text: qsTr("今天的天空很晴朗，我们一起去湖边散步。")
         placeholderText: qsTr("输入要合成的文本，不修改工程文稿")
-        wrapMode: TextEdit.Wrap; selectByMouse: true
     }
     SubComboBox {
         id: freeLanguage; objectName: "freeVoiceLanguage"; Layout.fillWidth: true

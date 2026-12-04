@@ -123,7 +123,7 @@ SubDialog {
                         TextField { id: referenceField; Layout.fillWidth: true; readOnly: true; placeholderText: qsTr("参考文件原件不覆盖") }
                         SubButton { text: qsTr("选择文件"); enabled: controller && !controller.busy; onClicked: referenceDialog.open() }
                     }
-                    TextArea { id: transcriptField; visible: dialog.transcriptRequired; Layout.fillWidth: true; Layout.preferredHeight: 70; wrapMode: TextEdit.Wrap; placeholderText: qsTr("填写与参考音频一致的转写"); selectByMouse: true }
+                    SubTextField.MultiLine { id: transcriptField; visible: dialog.transcriptRequired; Layout.fillWidth: true; Layout.preferredHeight: 70; placeholderText: qsTr("填写与参考音频一致的转写") }
                     SubButton { text: qsTr("保存新的参考版本"); enabled: controller && !controller.busy && controller.selectedProfile !== ""; onClicked: controller.addLocalVersion(referenceField.text, transcriptField.text, dialog.transcriptRequired) }
                     SubButton { objectName: "prepareReferenceBatch"; text: qsTr("批量整理同一说话人素材…"); enabled: controller && !controller.busy && controller.selectedProfile !== ""; onClicked: batchFiles.open() }
                 }
@@ -248,7 +248,7 @@ SubDialog {
                     SubButton { text: qsTr("停止"); enabled: preview && (preview.playing || preview.loading); onClicked: preview.stop() }
                     Label { text: preview ? preview.statusText : ""; color: Theme.secondaryText; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 }
-                TextArea { id: reviewTranscript; objectName: "referenceReviewTranscript"; Layout.fillWidth: true; Layout.preferredHeight: 100; selectByMouse: true; wrapMode: TextEdit.Wrap; placeholderText: dialog.transcriptRequired ? qsTr("试听后审核与参考一致的转写") : qsTr("当前引擎转写可选，仍需试听审核"); enabled: controller && !controller.busy && !!controller.review.id }
+                SubTextField.MultiLine { id: reviewTranscript; objectName: "referenceReviewTranscript"; Layout.fillWidth: true; Layout.preferredHeight: 100; placeholderText: dialog.transcriptRequired ? qsTr("试听后审核与参考一致的转写") : qsTr("当前引擎转写可选，仍需试听审核"); enabled: controller && !controller.busy && !!controller.review.id }
                 SubCheckBox { id: acceptQuality; text: qsTr("已试听，并确认接受上述质量疑点"); enabled: controller && !controller.busy && !!controller.review.id }
                 Label { text: qsTr("参考语言 · 旧样本默认中文，请核对"); color: Theme.secondaryText }
                 SubComboBox { id: referenceLanguage; objectName: "voiceReferenceLanguage"; Layout.fillWidth: true; readonly property var values: ["Chinese", "English", "Japanese"]; model: [qsTr("中文"), qsTr("英语"), qsTr("日语")]; onActivated: derivedReviewed.checked = false }
@@ -331,7 +331,7 @@ SubDialog {
                             SubButton { text: qsTr("试听"); enabled: preview && !!modelData.referencePath && !preview.loading; onClicked: preview.play(modelData.referencePath, modelData.referenceSha256) }
                         }
                         Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText; text: modelData.error || (modelData.savedVersionId ? qsTr("已保存 · 仍需在版本列表审核") : ((modelData.duplicateText ? qsTr("相同转写，请比较不同表演。 ") : "") + (modelData.quality ? modelData.quality.warnings.join(" ") : ""))) }
-                        TextArea { id: sampleText; Layout.fillWidth: true; Layout.preferredHeight: 60; text: modelData.transcript || ""; placeholderText: qsTr("手工转写；本地识别不会覆盖已有内容"); selectByMouse: true; wrapMode: TextEdit.Wrap; enabled: controller && !controller.busy && !modelData.error && !modelData.savedVersionId; onTextChanged: if (controller) controller.editSample(index, text, chosen.checked) }
+                        SubTextField.MultiLine { id: sampleText; Layout.fillWidth: true; Layout.preferredHeight: 60; text: modelData.transcript || ""; placeholderText: qsTr("手工转写；本地识别不会覆盖已有内容"); enabled: controller && !controller.busy && !modelData.error && !modelData.savedVersionId; onTextChanged: if (controller) controller.editSample(index, text, chosen.checked) }
                         Label {
                             Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText
                             visible: !!modelData.emotionPrediction
@@ -484,7 +484,7 @@ SubDialog {
         standardButtons: Dialog.Ok | Dialog.Cancel
         contentItem: ColumnLayout {
             TextField { id: presetName; Layout.fillWidth: true; placeholderText: qsTr("预设名称，如中文旁白"); maximumLength: 128; selectByMouse: true }
-            TextArea { id: usageScope; Layout.fillWidth: true; Layout.preferredHeight: 100; placeholderText: qsTr("素材来源与允许的使用范围（用户声明）"); selectByMouse: true; wrapMode: TextEdit.Wrap }
+            SubTextField.MultiLine { id: usageScope; Layout.fillWidth: true; Layout.preferredHeight: 100; placeholderText: qsTr("素材来源与允许的使用范围（用户声明）") }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.secondaryText; text: qsTr("首版预设使用中文。Base 不支持自由表演指令；此操作不生成、不上传，不改变旧版本。") }
         }
         onAccepted: controller.savePreset(versionId, presetName.text, usageScope.text)
@@ -736,11 +736,10 @@ SubDialog {
                     }
                 }
             }
-            TextArea {
+            SubTextField.MultiLine {
                 id: creationTranscript
                 objectName: "creationTranscript"
                 Layout.fillWidth: true; Layout.preferredHeight: 80
-                wrapMode: TextEdit.Wrap; selectByMouse: true
                 placeholderText: qsTr("参考音频里的原话（识别草稿需人工确认）")
                 enabled: controller && !controller.busy
                 onTextChanged: {
