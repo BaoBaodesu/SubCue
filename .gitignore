@@ -2,31 +2,84 @@
 out/
 dist/
 build/
+build-*/
+cmake-build-*/
 /Testing/
 /vcpkg_installed/vcpkg/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+install_manifest*.txt
+build.ninja
+.ninja_deps
+.ninja_log
 
 # 编译中间文件与可执行文件
 *.exe
 *.obj
+*.o
 *.pdb
 *.ilk
 *.exp
 *.idb
+*.pch
+*.ipch
+*.tlog
+*.res
+*.dmp
+*.stackdump
 
-# 本地 IDE 与工具缓存
+# 本地 IDE、编辑器与系统缓存
 .idea/
 .vscode/
 .vs/
 /.zcode/
+.cache/
 compile_commands.json
 CMakeUserPresets.json
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.VC.VC.opendb
+*.opensdf
+*.sdf
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
 
-# golden 再生脚本的 Python 缓存
+# Python 虚拟环境与缓存
 __pycache__/
 *.py[cod]
+*.egg-info/
+.venv/
+venv/
 .venv-inference/
 .venv-ml/
 .uv-cache/
+.pip-cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 临时文件与下载碎片
+tmp/
+temp/
+.tmp/
+*.tmp
+*.temp
+*.part
+*.partial
+*.crdownload
+*.download
+*.incomplete
+*.bak
+/dryrun.txt
 
 # 测试运行期临时目录
 .test_appdata/
@@ -37,16 +90,34 @@ __pycache__/
 
 # 用户丢在 tests/ 根目录的本地素材；正式夹具只在 media/ 与 golden/
 /tests/*.wav
+/tests/*.mp3
+/tests/*.flac
+/tests/*.m4a
 /tests/*.mp4
+/tests/*.mkv
+/tests/*.mov
 /tests/*.pkf
 /tests/*.docx
+/tests/*.srt
+/tests/*.ass
+/tests/*.xml
+/tests/*.fcpxml
 
-# 本地模型与运行期数据（模型只保存在工作区，不参与清理或提交）
+# 本地模型权重与运行期数据（模型外置保存，不参与清理或提交）
 models/
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.gguf
 .ledger/
 logs/
 /settings.json
 /credentials.dat
+.env
+.env.local
+.env.*.local
 /*.log
 /*.err
 /$log
